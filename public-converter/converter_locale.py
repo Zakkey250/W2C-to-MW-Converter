@@ -15,14 +15,6 @@ LANGUAGE_LABELS = {
 }
 LANGUAGES = tuple(LANGUAGE_LABELS.values())
 ENGLISH = {
-    "NFSMWVCacheAffinityをインストール": "Install NFSMWVCacheAffinity",
-    "NFSMWVCacheAffinityには対応する英語版1.3と、L3容量が異なるCCDを持つAMD Ryzen X3Dが必要です。": "NFSMWVCacheAffinity requires a compatible English 1.3 executable and an AMD Ryzen X3D with unequal L3 cache sizes across CCDs.",
-    "NFSMWVCacheAffinityには対応する英語版1.3の実行ファイルが必要です。": "NFSMWVCacheAffinity requires a compatible English 1.3 executable.",
-    "NFSMWVCacheAffinityの同梱ファイルを確認できません。ZIPを展開し直してください。": "The bundled NFSMWVCacheAffinity files could not be verified. Extract a fresh copy of the converter ZIP.",
-    "LBx64の導入時は旧LBを退避して差し替えます。DLSS・DLAAには対応するNVIDIA環境とSunSetが必要です。": "Installing LBx64 backs up and replaces the old LB. DLSS and DLAA require a compatible NVIDIA system and SunSet.",
-    "Addonのインストール — W2C 未開通区間の暫定開通": "Install Addon — W2C provisional access to unopened roads",
-    "LBx64 RC3.1をインストール": "Install LBx64 RC3.1",
-    "未選択のコンポーネントも、導入ガイド付きでOptionalフォルダーに保存します。": "Unselected components are also saved in Optional with installation guides.",
     "W2C to MW のアンインストール": "Uninstall W2C to MW",
     "MW原本のワールドに戻す": "Restore the original MW world",
     "このフォルダーをMW原本の状態に戻しますか？": "Restore the original MW world in this folder?",
@@ -37,6 +29,64 @@ ENGLISH = {
     "An installation operation is already in progress.": "Another installation or restore is already in progress.",
     "Unrecognized installation state.": "The installation record is invalid.",
     "原本の選択": "Select source",
+    "ようこそ": "Welcome",
+    "W2C 2.0.0のワールドを Need for Speed Most Wanted で使える形式に変換します。":
+        "Convert the W2C 2.0.0 world for Need for Speed Most Wanted.",
+    "用意するもの": "What you need",
+    "展開した W2C 2.0.0 と、未改造の Most Wanted のフォルダーを用意してください。":
+        "Have an extracted copy of W2C 2.0.0 and an unmodified Most Wanted installation ready.",
+    "同梱の追加資源": "Included resources",
+    "取り扱いと配布ルール": "Use and distribution",
+    "ご自身の原本を使い、ゲームとは別のフォルダーに出力してください。配置前にゲームを終了してください。\nW2C・World Unitedの原本と、それらから生成したワールドパックの再配布は禁止です。\n本MODは無償のファン作品です。Electronic Artsとの提携・公認はありません。":
+        "Use your own source files and save to a separate folder. Close the game before installing.\nDo not redistribute W2C or World United originals or the world packs built from them.\nThis free fan-made mod is not affiliated with or endorsed by Electronic Arts.",
+    "クレジット": "Credits",
+    "純正MWの参考元": "Unmodified Most Wanted reference",
+    "純正MWの参考元（Reduxなどでワールドを改造済みの場合）":
+        "Unmodified Most Wanted reference (for Redux or other modified worlds)",
+    "CarbonとUndercoverの変換済み資源を使用します。World Unitedは任意です。":
+        "The converter includes converted Carbon and Undercover resources. World United is optional.",
+    "未改造の Most Wanted フォルダー": "Unmodified Most Wanted folder",
+    "変換出力先 ※インストールとは別に指定してください": "Conversion output (separate from the installation folder)",
+    "W2CとMost Wantedのフォルダー外に新しい出力先を指定してください。":
+        "Choose a new output folder outside the W2C and Most Wanted folders.",
+    "原本と導入環境の確認": "Verify originals and game requirements",
+    "原本・環境確認": "Check requirements",
+    "変換済みパックを出力します。ゲームへの配置は変換完了後に選べます。":
+        "Save the converted pack. You can choose to install it after conversion.",
+    "パックの導入先を選ぶ": "Choose installation folder",
+    "変換出力先とゲームの導入先を別のフォルダーにしてください。":
+        "Use separate folders for the conversion output and the game installation.",
+    "パックを配置する場合は、ゲームの導入先を選んでください。":
+        "Choose a game installation folder to install the converted pack.",
+    "ワールド構成": "World configuration",
+    "ワールド構成に戻る": "Back to world configuration",
+    "World Unitedの組み込み": "World United integration",
+    "任意でUnited要素を取り込むことができます。": "You can optionally include World United content.",
+    "どちらを選んでも、トライシティベイとそのマップが追加されます。":
+        "Tri-City Bay and its map are included with either choice.",
+    "UnitedクライアントまたはMOD保存先": "United client or mod download folder",
+    "サンフアン入口を除き、W2Cの未開通区間はそのままです。サンフアンはゲーム内マップには表示されません。":
+        "The San Juan entrance opens. Other W2C closures remain. San Juan does not appear on the in-game map.",
+    "W2Cで未開通だった区間が開通します。サンフアンはゲーム内マップにも表示されます。":
+        "The closed W2C routes open. San Juan also appears on the in-game map.",
+    "ONを選ぶにはSunSetとTexWizardが必要です。": "SunSet and TexWizard are required to turn Atmosphere on.",
+    "SunSetの時刻や天候に合わせて空と雲を描画し、対応する水域では水面も描画します。\nOFFを選んでも、AtmosphereはAddOnsフォルダーに保管されます。":
+        "Renders the sky and clouds according to SunSet's time and weather, and renders water in supported areas.\nThe OFF option keeps Atmosphere in the AddOns folder.",
+    "OFFでもAtmosphereはAddOnsフォルダーに出力されます。": "In OFF mode, Atmosphere is exported to the AddOns folder.",
+    "導入先のSunSetを確認しました。Atmosphereを有効にしますか？\n「はい」ON / 「いいえ」OFF（AddOnsに保管）":
+        "SunSet was verified in the installation folder. Enable Atmosphere?\nYes: ON / No: OFF (keep it in AddOns)",
+    "対応するWorld Unitedの原本が見つかりません。クライアントまたはMODダウンロード先を指定してください。":
+        "No compatible World United originals were found. Select the client or its mod download folder.",
+    "World UnitedのMOD原本を照合": "Verifying World United mod data",
+    "変換するワールドを選んでください。": "Choose the world to convert.",
+    "W2Cのみ": "W2C only",
+    "Unitedを組み込む": "Include World United",
+    "サンフアン入口を除き、W2Cの未開通区間はそのままです。トライシティベイとサンフアンが追加されます。サンフアンはゲーム内マップには表示されません。":
+        "The San Juan entrance opens. Other W2C road closures remain. Tri-City Bay and San Juan are included. San Juan does not appear on the in-game map.",
+    "W2Cで未開通だった区間が開通します。サンフアンとトライシティベイが追加され、サンフアンはゲーム内マップにも表示されます。":
+        "Routes closed in W2C open. San Juan and Tri-City Bay are added, and San Juan appears on the in-game map.",
+    "地図をクリックして拡大": "Click the map to enlarge it",
+    "原本からの試験変換": "Experimental conversion from originals",
     "導入先の検査": "Check game folder",
     "変更内容の確認": "Review changes",
     "変換と配置": "Convert and install",
@@ -56,6 +106,12 @@ ENGLISH = {
     "OGVI 1.4 のフォルダー（Carbonの装置・専用カメラを復元する場合）": "OGVI 1.4 folder (for Carbon effects, breakers and cameras)",
     "原本の品質": "Source quality",
     "変換済みパックを配置": "Install an existing pack",
+    "現行RC7をローカルで書き出す": "Export the current RC7 build",
+    "配備済みのSandboxと原本を照合し、同じ地図と描画モジュールで導入用パックを作成します。": "Verify the installed Sandbox and originals, then create an installable pack with the matching map and render modules.",
+    "通常版": "Standard",
+    "United版": "United",
+    "現行RC7 Sandboxのフォルダー": "Current RC7 Sandbox folder",
+    "World United原本（United版で必須）": "World United originals (required for United)",
     "{0}を指定してください。": "Select {0}.",
     "導入先を確認": "Check the game folder",
     "コピー済みのパックを検出": "Copied pack detected",

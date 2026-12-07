@@ -30,8 +30,8 @@ Config:
 Time:
   ForceTime: -1.0
   TimeUpdateRate: 1.0
-  LightsOn: 0.65
-  LightsOff: 0.24
+  LightsOn: 0.60
+  LightsOff: 0.29
   WetTime: 2.0
   DryTime: 30.0
   RandomStartupTime: true

@@ -17,7 +17,8 @@ static B decodePageCluster(const B& page,unsigned id){
  if(codec==0){need(stored==decoded,"RAW cluster lengths");bytes=std::move(packed);}else if(codec==1){need((r32(page,216)&2)!=0,"undeclared LZ4 feature");bytes.resize(size_t(decoded));int n=LZ4_decompress_safe(reinterpret_cast<const char*>(packed.data()),reinterpret_cast<char*>(bytes.data()),int(stored),int(decoded));need(n>=0&&U(n)==decoded,"LZ4 decode/exact length");}else throw std::runtime_error("unknown cluster codec");
  need(crc(bytes)==r32(page,entry+44),"cluster decoded CRC");return bytes;
 }
-static PageSummary validateGeometryPage(const B& b){
+static PageSummary validateGeometryPage(const B& b,std::vector<B>* decodedClusters=nullptr){
+ if(decodedClusters)decodedClusters->clear();
  need(b.size()>=256&&!memcmp(b.data(),"W2GPAGE2",8)&&r32(b,8)==1&&r32(b,12)==256,"geometry page identity");
  need(r64(b,104)==b.size()&&b.size()<=MaxBlock&&zeros(b,220,36)&&oneof(std::to_string(r32(b,216)),{"1","3"}),"geometry page header");
  B header(b.begin(),b.begin()+256);unsigned headerCrc=r32(header,200);std::fill(header.begin()+200,header.begin()+204,static_cast<unsigned char>(0));need(crc(header)==headerCrc,"geometry page header CRC");
@@ -45,6 +46,7 @@ static PageSummary validateGeometryPage(const B& b){
   for(unsigned a=0;a<3;++a)need(rf(b,at+64+a*4)<=rf(b,at+76+a*4),"cluster bounds");auto bytes=decodePageCluster(b,i);
   for(U v=0;v<vc;++v){for(unsigned p:{0u,4u,8u,12u,16u,20u,28u,32u,36u})rf(bytes,size_t(v*40+p));for(unsigned a=0;a<3;++a){double x=rf(bytes,size_t(v*40+a*4)),lo=rf(b,at+64+a*4),hi=rf(b,at+76+a*4);need(x>=lo-1e-5&&x<=hi+1e-5,"cluster vertex bounds");}}
   for(U index=0;index<U(ic)+sc;++index)need(r16(bytes,size_t(U(vc)*40+index*2))<vc,"cluster uint16 index range");
+  if(decodedClusters)decodedClusters->push_back(std::move(bytes));
  }
  need(end==b.size()&&(result.clusters!=0||result.indices==0),"page payload coverage");return result;
 }

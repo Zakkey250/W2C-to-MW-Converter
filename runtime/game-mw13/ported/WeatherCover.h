@@ -1,12 +1,9 @@
 #pragma once
 #include "WeatherCoverPolicy.h"
-#include "../../format/RoadEnvironment.h"
-static w2road::Environment authoredRoadEnvironment;
 #include "WeatherZonePolicy.h"
 static std::vector<W2CWeatherZone> w2cWeatherZones;
 static std::map<std::pair<int,int>,std::vector<unsigned>> w2cWeatherZoneGrid;
 static float W2CSourceSunExposure(Vec3 renderPosition){
- if(authoredRoadEnvironment.at({renderPosition.x,renderPosition.y,renderPosition.z}).tunnel)return 0;
  auto cell=w2cWeatherZoneGrid.find({int(std::floor(renderPosition.x/64)),int(std::floor(renderPosition.y/64))});
  if(cell==w2cWeatherZoneGrid.end())return 1;
  Vec3 physics{-renderPosition.y,renderPosition.z,renderPosition.x};
@@ -51,8 +48,6 @@ static void InstallW2CRainDraw();
 
 static W2CWeatherCover W2CCoverAt(Vec3 position){
  W2CWeatherCover cover;
- const auto authored=authoredRoadEnvironment.at({position.z,-position.x,position.y});
- if(authored.tunnel)return {true,true,authored.roof};
  const float x=position.z,y=-position.x;
  if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(position.y)||
     std::abs(x)>=100000||std::abs(y)>=100000||std::abs(position.y)>=100000)return cover;

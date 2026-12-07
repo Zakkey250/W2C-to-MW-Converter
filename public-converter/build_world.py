@@ -2,15 +2,13 @@
 
 import hashlib
 import json
-import mmap
 from pathlib import Path
 import shutil
 import struct
-from subprocess import SubprocessError
 import sys
 
 from preflight import CATALOG, file_at, file_digest
-from package_layout import CORE, RULES, STREAM, stream_digest, target_core
+from package_layout import CORE, RULES, STREAM, target_core
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -20,7 +18,7 @@ sys.path[:0] = [str(PROJECT / "compiler/source-runtime"), str(PROJECT / "tools")
 
 from enrich_source_texture_index import enrich
 from barriers_compile import main as compile_barriers
-from bundle import ASSET_LIMIT, NAMES, Reader, Slice, Writer, canonical
+from bundle import ASSET_LIMIT, NAMES, Reader, Slice, Writer, canonical, source_slices
 from calculate_port import chunk
 from collision_compile import compile_collision
 from environment_compile import compile_environment
@@ -31,13 +29,14 @@ from native_sky import append_sky
 from native_traffic import convert as build_traffic
 from native_utilities import MODELS as UTILITY_MODELS, TEXTURES as UTILITY_TEXTURES, main as compile_utilities
 from palmont_districts import compile_districts
+from public_city_coverage import build_coverage
 from public_night_materials import effective_night_materials
 from public_world_effects import compile_emitters
+from rc7_route_repairs import RECIPE as ROUTE_REPAIRS, turnpike_prop_edits
 from pursuit import (PROP_PAYLOAD, PROP_TEXTURES, PURSUIT_FEATURE, PURSUIT_FILES, SEQUENCE_PAYLOAD, VAULT_NAMES,
                      build_pursuit, import_native_mw)
 from scene_systems import compile_systems
 from source_ir import Container
-from source_ir import chunks
 from terrain_compile import compile_terrain
 from toll_compile import compile_tolls
 from verify_original_models import verify as verify_models
@@ -45,7 +44,7 @@ from verify_original_textures import verify as verify_textures
 from world_map_compile import main as compile_map
 
 
-CITY_COVERAGE = Path(__file__).parent / "assets/world-city-coverage.w2g"
+COMMON_SCENERY = Path(__file__).with_name("rc7-common-scenery.json")
 RUNTIME_ASI = Path(__file__).parent / "bin/W2CMWPublic.asi"
 WORLD = (*NAMES.values(), "L5RA.symbols.json")
 PACKAGE_FILES = (
@@ -68,7 +67,20 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, carbon=None, vault_tool=None, mw_reference=None):
+def common_scenery_repairs(quality):
+    raw = COMMON_SCENERY.read_bytes()
+    recipe = json.loads(raw)
+    if recipe["schema"] != 1:
+        raise ValueError("Unsupported shared terrain repair recipe.")
+    if quality not in recipe["qualities"]:
+        return {}
+    revision = hashlib.sha256(raw).hexdigest()
+    return {int(section): {"faces": faces, "identity": revision}
+            for section, faces in recipe["sections"].items()}
+
+
+def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, carbon=None, vault_tool=None,
+                 mw_reference=None, carbon_pack=None):
     source = work / "source"
     summary = json.loads((source / "import-summary.json").read_bytes())
     inputs = {entry["role"]: entry for entry in summary["sourceRows"]}
@@ -76,7 +88,7 @@ def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, 
     if not W2C_ROLES <= inputs.keys() <= W2C_ROLES | carbon_inputs.keys():
         raise ValueError("Unexpected W2C source inputs.")
     for role in inputs.keys() - W2C_ROLES:
-        if file_digest(Path(inputs[role]["path"])).lower() != inputs[role]["sha256"]:
+        if inputs[role]["sha256"] != carbon_inputs[role]["sha256"]:
             raise ValueError(f"Carbon input changed during import: {role}")
     master, stream = (Path(inputs[key]["path"]) for key in ("master", "world-stream"))
     expected = {Path(row["path"]).name: row["sha256"] for row in CATALOG["qualities"][quality]}
@@ -92,6 +104,10 @@ def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, 
     w2c_inputs = (row for role, row in inputs.items() if role in W2C_ROLES)
     write_json(work / "texture-verification.json", verify_textures(w2c_inputs, source, texture_index))
     write_json(work / "texture-metadata.json", enrich(source, texture_index))
+    if carbon_pack:
+        from rc7_carbon_textures import stage_textures
+        local_keys = {row["key"] for row in read_rows(source / "textures-verified.jsonl")}
+        stage_textures(carbon_pack / "terrain-textures", source, fallbacks=True, existing=local_keys)
 
     progress("地形・モデル・テクスチャを生成", 45)
     compile_environment(source, master, work / "environment")
@@ -100,25 +116,22 @@ def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, 
     compile_systems(source, master, work / "scene", allow_shared=True, texture_animation_roles=W2C_ROLES)
     compile_all(source, work / "models", model_index, stream)
     restored_props = set()
-    restored_pursuit = False
     if mw is not None:
         references = mw_inputs(mw, mw_reference)
-        if carbon is not None and vault_tool is not None:
-            try:
-                restored_props = build_pursuit(work / "pursuit", source, master, stream, model_index, w2c, mw,
-                                               references, carbon, vault_tool, progress)
-                restored_pursuit = True
-            except (ValueError, OSError, KeyError, struct.error, SubprocessError) as error:
-                if isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
-                    raise
-                write_json(work / "carbon-pursuit-omission.json", str(error))
-        if not restored_pursuit:
+        if carbon_pack:
+            from rc7_carbon_pack import build_packed_pursuit
+            restored_props = build_packed_pursuit(work / "pursuit", source, master, stream, model_index, mw,
+                                                  references, carbon_pack, progress, mw_reference=mw_reference)
+        elif carbon is not None and vault_tool is not None:
+            restored_props = build_pursuit(work / "pursuit", source, master, stream, model_index, w2c, mw,
+                                           references, carbon, vault_tool, progress)
+        else:
             progress("MWの原本から動く小物を復元", 60)
             restored_props, _ = compile_mw_fallback(source, master, references["TRACKS/L2RA.BUN"],
                                                     references["TRACKS/STREAML2RA.BUN"], work / "mw-prop-fallback")
         progress("MW原本の純正イベントバリアを復元", 63)
         barrier_ir = work / "pursuit/mw-native"
-        if not restored_pursuit:
+        if not barrier_ir.is_dir():
             barrier_ir = work / "mw-barrier-source"
             import_native_mw({"mw-stream-pristine": references["TRACKS/STREAML2RA.BUN"],
                               "mw-master-pristine": references["TRACKS/L2RA.BUN"]}, barrier_ir, work,
@@ -131,40 +144,34 @@ def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, 
                               imported=barrier_ir)
     progress("地形ページを生成", 65)
     compile_terrain(source, work / "models", master, work / "environment", work / "terrain", REPACKER,
-                    public_decorations=True, source_quality=quality, native_prop_placements=restored_props)
+                    public_decorations=True, source_quality=quality, native_prop_placements=restored_props,
+                    face_repairs=common_scenery_repairs(quality))
 
 
 def mw_inputs(mw, reference=None):
-    result = (mw_target_base(mw) if reference is None else
-              {name: file_at(reference, name) for name in (*CORE, STREAM)})
-    for name, required in ((CORE[0], {0x34110, 0x3B800, 0x8003B900}),
-                           (CORE[1], {0xB3300000}), (STREAM, {0x80134000, 0x80034100})):
-        path = result[name]
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Required MW source resource is missing: {name}")
-        try:
-            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                found = {kind for kind, _, _, _ in chunks(data)}
-            if required - found:
-                raise ValueError("Required chunks are missing.")
-        except (OSError, ValueError) as error:
-            raise ValueError(f"Could not read the MW resource {name}: {error}") from error
-    for name in ("GLOBAL/GLOBALB.BUN", "GLOBAL/InGameB.bun"):
-        result[name] = file_at(reference or mw, name)
+    result = {}
+    for name, expected in RULES["mwInputs"].items():
+        candidates = ((file_at(reference, name),) if reference else (
+            file_at(mw, name), file_at(mw, "W2CMWPublic/originals/" + name)))
+        match = next((path for path in candidates if path.is_file() and file_digest(path).lower() == expected), None)
+        if match is None:
+            raise ValueError(f"純正MWのフォルダーを参考元として指定してください: {name}")
+        result[name] = match
+    if reference:
+        for name in ("GLOBAL/GLOBALB.BUN", "GLOBAL/InGameB.bun"):
+            result[name] = file_at(reference, name)
     return result
 
 
 def mw_target_base(mw):
     state = file_at(mw, "W2CMWPublic/installation.json")
-    active = json.loads(state.read_bytes()) if state.is_file() else None
-    backup = target_core(active.get("targetCore", RULES["mwInputs"])) if active is not None else {}
+    backup = target_core(json.loads(state.read_bytes()).get("targetCore", RULES["mwInputs"])) if state.is_file() else {}
     result = {}
     for name in (*CORE, STREAM):
         path = file_at(mw, name)
-        if active is not None and (name in CORE or backup[STREAM] != stream_digest(
-                active.get("streamSha256", RULES["mwInputs"][STREAM]))):
+        if state.is_file() and (name in CORE or backup.get(name) != RULES["mwInputs"][name]):
             path = file_at(mw, "W2CMWPublic/originals/" + name)
-        if not path.is_file() or (active is not None and file_digest(path).lower() != backup[name]):
+        if not path.is_file() or (state.is_file() and file_digest(path).lower() != backup.get(name)):
             raise ValueError(f"導入前のMW資源を確認してください: {name}")
         result[name] = path
     return result
@@ -180,7 +187,7 @@ def add_file(writer, kind, key, path, metadata=None, *, role=3, count=1, stride=
                role=role, count=count, stride=stride)
 
 
-def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target_fingerprints=None):
+def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target_fingerprints=None, configuration=None):
     source = work / "source"
     night_materials, night_masks, night_report = effective_night_materials(work, mw, work / "terrain/materials.bank")
     source_info = json.loads((source / "import-summary.json").read_bytes())
@@ -202,6 +209,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
     collision_path = work / "collision.wmc"
     collision_report = compile_collision(source, master_path, None, None, collision_path,
                                          surface_policy=RULES["collisionSurfaces"], repair_bus_terminal=True)
+    connected_city = bool(configuration and configuration.get("triCityBay"))
 
     base = references["TRACKS/L2RA.BUN"].read_bytes()
     traffic, traffic_report = build_traffic(base, master, master_path)
@@ -230,7 +238,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
     if terrain_report["statistics"].get("runtimePropPlacements", 0) != runtime_placements:
         raise ValueError("The terrain and moving props have different placement inventories.")
     has_fallback = fallback["uniqueSpawners"] > 0
-    new_sky, _ = append_sky(target_paths["GLOBAL/InGameA.bun"].read_bytes(), references[STREAM])
+    new_sky, _ = append_sky(target_paths["GLOBAL/InGameA.bun"].read_bytes(), references[STREAM], target_ingamea=True)
     package.mkdir()
     for name, content in zip(CORE, (new_master, new_sky)):
         path = package / "Core" / name
@@ -257,17 +265,21 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
     carbon_textures = []
     for row in read_rows(source / "textures-verified.jsonl"):
         role = row["metadata"]["origin"]["role"]
-        if role in carbon_banks:
-            if row["key"] not in carbon_banks[role]["textures"]:
+        original_role = role.removeprefix("converted-carbon-")
+        if original_role in carbon_banks:
+            source_sha = (row["sha256"] if role == original_role
+                          else row["metadata"]["sourceCarbonDdsSha256"])
+            if carbon_banks[original_role]["textures"].get(row["key"]) != source_sha:
                 raise ValueError(f"Unverified Carbon texture: {row['key']}")
             carbon_textures.append({"hash": row["key"], "name": row["metadata"]["texture"]["Name"],
-                                    "bank": carbon_banks[role]["path"], "sha256": row["sha256"]})
+                                    "bank": carbon_banks[original_role]["path"], "sha256": row["sha256"],
+                                    "sourceDdsSha256": source_sha})
     source_manifest = {
         "quality": quality, "version": CATALOG["w2cVersion"],
-        "w2c": catalog_files,
-        "mw": {name: file_digest(references[name]).lower() for name in (*CORE, STREAM)},
-        "carbonUsed": bool(carbon_textures or pursuit),
+        "w2c": catalog_files, "mw": RULES["mwInputs"], "carbonUsed": bool(carbon_textures or pursuit),
     }
+    if configuration is not None:
+        source_manifest["configuration"] = configuration
     if target != RULES["mwInputs"]:
         source_manifest["mwTarget"] = target
     if carbon_textures:
@@ -278,7 +290,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
         "schema": 1, "quality": quality, "runtime": "W2CMWPublic", "coordinateRevision": 1,
         "worldAndRadarShareMap": True, "gameNativeClosureComplete": True,
         "features": ["terrain", "collision", "roads", "traffic", "lights", "map", "radar", "decorative-props", "mw-tolls",
-                     "mw-stock-barriers", "mw-native-spikes", "world-city-coverage", "night-building-lighting",
+                     "mw-stock-barriers", "mw-native-spikes", "night-building-lighting",
                      "world-animations", "world-ambient-effects"],
     }
     if has_fallback:
@@ -289,17 +301,26 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
         world["features"].append(PURSUIT_FEATURE)
         world["features"].append("palmont-neighborhood-names")
         source_manifest["mwVault"] = json.loads((pursuit_dir / "vault-base.json").read_bytes())
-    disk_inputs = (Path(__file__).with_name("rules.json"), Path(__file__).with_name("catalog.json"), REPACKER, CITY_COVERAGE)
+    disk_inputs = [Path(__file__).with_name("rules.json"), Path(__file__).with_name("catalog.json"), REPACKER,
+                   COMMON_SCENERY]
+    if (connected_city and pursuit) or (configuration and configuration.get("united")):
+        disk_inputs.append(ROUTE_REPAIRS)
+    districts = coverage = None
+    if pursuit:
+        path = pursuit_dir / "palmont-districts"
+        districts = path.read_bytes() if path.is_file() else compile_districts(pursuit_dir / "carbon-vault.json")
+        coverage, _ = build_coverage(master, base, districts)
+        world["features"].append("world-city-coverage")
     identities = {p.name: file_digest(p) for p in disk_inputs}
     if getattr(sys, "frozen", False):
         compiled = json.loads(Path(__file__).with_name("compiler-identity.json").read_bytes())
         if any(compiled.get(name) != digest for name, digest in identities.items()):
             raise ValueError("The packaged converter components do not match their build identity.")
-        from setup_sourceworld import importer_command
-        identities = {**compiled, 'SourceWorld.exe': file_digest(Path(importer_command()[-1]))}
+        identities = compiled
     else:
         identities[Path(__file__).name] = file_digest(Path(__file__))
         identities["palmont_districts.py"] = file_digest(Path(__file__).with_name("palmont_districts.py"))
+        identities["public_city_coverage.py"] = file_digest(Path(__file__).with_name("public_city_coverage.py"))
         identities["public_night_materials.py"] = file_digest(Path(__file__).with_name("public_night_materials.py"))
         identities["public_world_effects.py"] = file_digest(Path(__file__).with_name("public_world_effects.py"))
         for name in ("mw_prop_fallback.py", "native_utilities.py", "toll_compile.py", "terrain_compile.py", "barriers_compile.py"):
@@ -310,14 +331,14 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
         writer.add(1, "world-definition", canonical(world), {"schema": 1}, role=3)
         if target != RULES["mwInputs"]:
             writer.add(61, "native/mw-target-core", canonical(target), role=3)
-        if source_manifest["mw"][STREAM] != RULES["mwInputs"][STREAM]:
-            writer.add(61, "native/mw-reference-stream", canonical(source_manifest["mw"][STREAM]), role=3)
         writer.add(11, "effective-materials", night_materials, {"schema": 1, **night_report}, role=3)
-        add_file(writer, 51, "environment/world-city-coverage", CITY_COVERAGE, {"schema": 1, "cellMeters": 16})
+        if coverage is not None:
+            writer.add(51, "environment/world-city-coverage", coverage, {"schema": 1, "cellMeters": 16}, role=3)
         model_path = work / "models/models.gpu"
-        for row in read_rows(work / "models/models.gpu.jsonl"):
-            writer.add(22, "model/" + row["key"], Slice(model_path, row["offset"], row["bytes"], row["sha256"]),
-                       row["metadata"], count=row["metadata"]["clusters"], stride=40)
+        with source_slices(model_path) as model_slice:
+            for row in read_rows(work / "models/models.gpu.jsonl"):
+                writer.add(22, "model/" + row["key"], model_slice(row["offset"], row["bytes"], row["sha256"]),
+                           row["metadata"], count=row["metadata"]["clusters"], stride=40)
         used_textures = set()
         for row in read_rows(work / "terrain/pages.jsonl"):
             section = row["sourceSection"]
@@ -329,15 +350,16 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
         for name, kind in (("scenes", 23), ("textures", 32)):
             bank = Container(source, name, "textures-verified" if name == "textures" else None)
             try:
-                for key, row in bank.entries.items():
-                    meta = {"schema": 1, "source": row["metadata"]}
-                    if kind == 32:
-                        variant = "/" in key
-                        meta.update(sourceTextureHash=key.split("/")[0], variant=variant)
-                        if not variant:
-                            available_textures.add(int(key, 16))
-                    writer.add(kind, name + "/" + key, Slice(bank.path, row["offset"], row["bytes"], row["sha256"]),
-                               meta, role=2 if kind == 32 else 3)
+                with source_slices(bank.path) as bank_slice:
+                    for key, row in bank.entries.items():
+                        meta = {"schema": 1, "source": row["metadata"]}
+                        if kind == 32:
+                            variant = "/" in key
+                            meta.update(sourceTextureHash=key.split("/")[0], variant=variant)
+                            if not variant:
+                                available_textures.add(int(key, 16))
+                        writer.add(kind, name + "/" + key, bank_slice(row["offset"], row["bytes"], row["sha256"]),
+                                   meta, role=2 if kind == 32 else 3)
             finally:
                 bank.close()
         if night_masks is not None:
@@ -385,15 +407,22 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
             add_file(writer, 61, "native/mw-prop-fallback", fallback_dir / "placements.bin")
             add_file(writer, 61, "native/mw-prop-fallback-textures", package / MW_PROP_TEXTURES)
         if pursuit:
-            writer.add(51, "environment/palmont-districts", compile_districts(pursuit_dir / "carbon-vault.json"),
+            writer.add(51, "environment/palmont-districts", districts,
                        {"source": "Carbon territory boundaries", "districts": 22}, role=3)
             for key, name in PROP_PAYLOAD.items():
                 add_file(writer, 61, "native/" + key, pursuit_dir / name)
+            if connected_city:
+                catalog = (pursuit_dir / PROP_PAYLOAD["prop-placements"]).read_bytes()
+                writer.add(61, "native/rc7-prop-edits", canonical(turnpike_prop_edits(catalog)), role=3)
             for key in SEQUENCE_PAYLOAD:
                 add_file(writer, 61, "native/" + key, pursuit_dir / key)
             add_file(writer, 61, "native/pursuit-vault-base", pursuit_dir / "vault-base.json")
             for name in VAULT_NAMES:
                 add_file(writer, 62, "native-vault/" + name, package / "Vault" / name)
+            from pursuit_exports import export_manifest
+            stock = (pursuit_dir / "original-mw/attributes.bin").read_bytes()
+            merged = (package / "Vault/attributes.bin").read_bytes()
+            writer.add(61, "native/pursuit-vault-exports", canonical(export_manifest(stock, merged)), role=3)
         writer.add(61, "native/pursuit-markers", pursuit_markers, role=3)
         for name in CORE:
             path = package / "Core" / name
@@ -416,7 +445,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
 
     reader = Reader(package / "World")
     try:
-        for identity in reader.assets:
+        for identity in sorted(reader.assets, key=lambda key: reader.assets[key]["first"]):
             reader.read_id(identity)
     finally:
         reader.close()
@@ -447,8 +476,6 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
         "missingPlacements": terrain_report["missingPlacements"],
         "nativePropPlacementsPending": terrain_report["statistics"].get("nativePropPlacements", 0) - runtime_placements,
         "visualPropPlacements": terrain_report["statistics"].get("visualPropPlacements", 0),
-        "carbonPursuitOmission": (json.loads((work / "carbon-pursuit-omission.json").read_bytes())
-                                  if (work / "carbon-pursuit-omission.json").is_file() else None),
         "pendingFeatures": ([] if pursuit else ["Dynamic physics and breakage for unmatched props",
                                                "Carbon pursuit breakers and their cameras"]),
     })

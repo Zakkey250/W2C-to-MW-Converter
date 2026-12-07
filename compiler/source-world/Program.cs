@@ -43,7 +43,10 @@ static class Program {
   return new{path,role,bytes=info.Length,sourceSha256=sourceSha,chunks,models,textures,scenes,lights,totalVertices=vertices,totalTriangles=triangles,totalPlacements=placements,invalidPositionVertices=invalid,elapsedSeconds=timer.Elapsed.TotalSeconds,peakWorkingSetBytes=process.PeakWorkingSet64,privateBytes=process.PrivateMemorySize64,rawOriginalWritten=false,classificationComplete=false};
  }
  public static int Main(string[] args){try{
+  if(args.Length==2&&args[0]=="world-united-assets")return WorldUnitedExport.Run(args[1]);
   if(args.Length==3&&args[0]=="export")return SourceExport.Run(args[1],args[2]);
+  if(args.Length==4&&args[0]=="uc-materials")return UndercoverExport.MaterialChannels(args[1],args[2],args[3]);
+    if(args.Length==4&&args[0]=="uc-export")return UndercoverExport.Run(args[1],args[2],args[3]);
   if(args.Length==3&&args[0]=="mw-target")return TargetImport.Run(args[1..]);
   if(args.Length!=2)throw new ArgumentException("SourceWorld CONFIG OUTPUT_DIRECTORY");
   var config=JsonDocument.Parse(File.ReadAllBytes(args[0]));var output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);

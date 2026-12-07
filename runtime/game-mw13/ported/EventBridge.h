@@ -5,6 +5,7 @@
 struct EventIcon {unsigned short type,flags;short section,combined;void* model;void* emitter;Vec3 position;unsigned short rotation,pad;};
 static_assert(sizeof(EventIcon)==32);
 static void* eventMarkerChunk=nullptr;static bool eventMarkerRegistered=false,eventDiagnostics=false,eventBridgeActive=false;
+static bool eventEffectsActive=true;
 static DWORD eventLastTick=0,eventLastLog=0;
 static void TickEventBridge();
 static void(__thiscall* eventOriginalVisibility)(void*);
@@ -12,46 +13,94 @@ static void __fastcall EventVisibility(void* self,void*){
  if(eventDiagnostics){auto m=static_cast<BYTE*>(self);m[0x2C8]=1;m[0x2C9]=1;}
  TickEventBridge();eventOriginalVisibility(self);TickPalmontFacilities();
 }
-static int EventFault(EXCEPTION_POINTERS* p){Log("EVENT_BRIDGE_FAULT code=%08X address=%p",p->ExceptionRecord->ExceptionCode,p->ExceptionRecord->ExceptionAddress);return EXCEPTION_EXECUTE_HANDLER;}
+static int EventFault(EXCEPTION_POINTERS* p){
+ if(worldLogEnabled){
+  void* trace[12]{};
+  const auto count=CaptureStackBackTrace(0,12,trace,nullptr);
+  Log("EVENT_BRIDGE_FAULT code=%08X address=%p",p->ExceptionRecord->ExceptionCode,p->ExceptionRecord->ExceptionAddress);
+  for(unsigned i=0;i<count;++i)Log("EVENT_BRIDGE_FAULT_FRAME index=%u address=%p",i,trace[i]);
+ }
+ return EXCEPTION_EXECUTE_HANDLER;
+}
 #ifdef W2C_PUBLIC_BUILD
+#include "PublicMapSites.h"
+#include "PublicFacilityMap.h"
 static int(__thiscall* eventOriginalMapIcons)(void*,EventIcon**,void*);
-// The two native map consumers accept 200 pointers. Supply stable, map-only
-// records to their enumeration rather than spending gameplay icon slots or
-// adding facility triggers/VLT data to the player's installation.
-static std::array<EventIcon,8> palmontMapIcons=[]{
- std::array<EventIcon,8> result{};unsigned index=0;
- for(const auto& facility:palmontFacilities)if(facility.shared)for(unsigned short type:{8,10}){
+// The two native map consumers accept 200 pointers. Supply stable records to
+// their enumeration without spending slots in the native gameplay manager.
+static std::array<EventIcon,12> palmontMapIcons=[]{
+ std::array<EventIcon,12> result{};unsigned index=0;
+ for(const auto& facility:palmontFacilities){
   const auto p=facility.position;
-  result[index++]={type,3,-1,-1,nullptr,nullptr,{p.z,-p.x,p.y},0,0};
+  EventIcon icon{static_cast<unsigned short>(facility.shared?8:9),3,-1,-1,nullptr,nullptr,{p.z,-p.x,p.y},0,0};
+  result[index++]=icon;
+  if(facility.shared){icon.type=10;result[index++]=icon;}
  }
  return result;
 }();
 static int __fastcall EventMapIcons(void* self,void*,EventIcon** output,void* player){
  const int native=eventOriginalMapIcons(self,output,player);
- if(!output||native<0||native>200||!eventBridgeActive||!loaderActive||propNativeReference||
-    !palmont_facility::Roaming())return native;
+ if(!output||native<0||native>200||!eventBridgeActive||!loaderActive||propNativeReference)return native;
+ const auto* manager=static_cast<const BYTE*>(self);
+ const bool roaming=palmont_facility::Roaming();
  int count=native;
- for(auto& marker:palmontMapIcons){
+ const auto append=[&](EventIcon& marker,bool city){
   // Stock visibility updates restore the two low flags on native icons
   // after pursuit. Our stable records are outside that list.
-  const auto manager=static_cast<const BYTE*>(self);
-  const bool visible=marker.type==8?manager[0x2CF]!=0:manager[0x2CB]!=0;
-  if(!visible)continue;
+  const bool visible=marker.type==11?PublicSiteVisible(marker,manager,roaming,city):roaming;
+  if(!visible||count==200)return;
   marker.flags|=3;
   bool duplicate=false;
   for(int i=0;i<native&&!duplicate;++i)if(output[i]&&output[i]->type==marker.type){
    const auto d=Sub(output[i]->position,marker.position);duplicate=d.x*d.x+d.y*d.y<12.f*12.f;
   }
-  if(!duplicate&&count<200)output[count++]=&marker;
+  if(!duplicate)output[count++]=&marker;
+ };
+ for(auto& marker:palmontMapIcons)append(marker,false);
+ const int beforeCity=count;
+ for(auto& marker:publicCityIcons)if(marker.type!=11)append(marker,true);
+ const int facilityCount=count-beforeCity;
+ for(auto& marker:publicCityIcons)if(marker.type==11)append(marker,true);
+ // Event Loader can wrap the stock collector call. The radar update scope,
+ // and its player, still identify the consumer across that extra call frame.
+ if(auto* radar=public_facility_map::radarCollection;radar&&radar->player==player){
+  if(auto* local=count>native?static_cast<palmont_facility::IPlayer*>(player):nullptr){
+   const auto& position=local->GetPosition();
+   const Vec3 world{position.z,-position.x,position.y};
+   EventIcon* facilities[200];
+   const auto regional=[](const EventIcon* icon){
+    return icon&&icon->type>=public_facility_map::firstFacility&&icon->type<=public_facility_map::hidingSpot;
+   };
+   auto* end=std::copy_if(output,output+count,facilities,regional);
+   std::sort(facilities,end,[world](const EventIcon* a,const EventIcon* b){
+    const auto x=Sub(a->position,world),y=Sub(b->position,world);
+    return x.x*x.x+x.y*x.y<y.x*y.x+y.y*y.y;
+   });
+   auto* sorted=facilities;
+   for(auto* slot=output;slot!=output+count;++slot)
+    if(regional(*slot))*slot=*sorted++;
+  }
+  std::copy_n(output,count,radar->icons);
+  radar->count=count;
+  if(worldLogEnabled)radar->wrapped=_ReturnAddress()!=reinterpret_cast<void*>(0x57A344);
  }
- if(worldLogEnabled){static int previous=-1;if(count-native!=previous){previous=count-native;Log("PUBLIC_PALMONT_MAP_ICONS native=%d added=%d capacity=200 stock_slots_used=0",native,previous);}}
+ if(worldLogEnabled){
+  static int previousCity=-1;
+  if(count-beforeCity!=previousCity){
+   previousCity=count-beforeCity;
+   Log("PUBLIC_TRI_CITY_MAP_ICONS added=%d facilities=%d cooldown=%u",
+       previousCity,facilityCount,unsigned(manager[0x2C9]!=0));
+  }
+ }
+ if(worldLogEnabled){static int previous=-1;if(count-native!=previous){previous=count-native;Log("PUBLIC_W2C_MAP_ICONS native=%d added=%d capacity=200 stock_slots_used=0",native,previous);}}
  return count;
 }
 static void InitPalmontMapIcons(){
  const BYTE guard[]={0x81,0xEC,0x4C,0x06,0,0,0xA1};
  auto target=reinterpret_cast<void*>(0x5E4940);
  if(memcmp(target,guard,sizeof(guard))||MH_CreateHook(target,EventMapIcons,reinterpret_cast<void**>(&eventOriginalMapIcons))!=MH_OK){Log("PUBLIC_PALMONT_MAP_ICONS_REFUSED native enumeration");return;}
- if(MH_EnableHook(target)!=MH_OK){MH_RemoveHook(target);Log("PUBLIC_PALMONT_MAP_ICONS_REFUSED hook enable");}
+ if(MH_EnableHook(target)!=MH_OK){MH_RemoveHook(target);Log("PUBLIC_PALMONT_MAP_ICONS_REFUSED hook enable");return;}
+ public_facility_map::Install();
 }
 #endif
 static bool WantsPalmontBreakerMarkers(){
@@ -84,12 +133,13 @@ static void InitEventBridge(){
  if(memcmp(target,visibility,sizeof(visibility))||MH_CreateHook(target,EventVisibility,reinterpret_cast<void**>(&eventOriginalVisibility))!=MH_OK||MH_EnableHook(target)!=MH_OK){Log("EVENT_BRIDGE_REFUSED visibility hook");return;}
  eventBridgeActive=true;Log("EVENT_BRIDGE_ACTIVE source_breaker_markers=%u diagnostics=%u",eventMarkerChunk?36u:0u,eventDiagnostics);
 #ifdef W2C_PUBLIC_BUILD
+ LoadPublicMapSites();
  InitPalmontMapIcons();
 #endif
 
 }
 static void TickEventBridgeImpl(){
- if(!eventBridgeActive||*reinterpret_cast<int*>(0x925E90)!=6)return;
+ if(!eventBridgeActive||!eventEffectsActive||*reinterpret_cast<int*>(0x925E90)!=6)return;
  TraceRaceGrid();
  auto manager=*reinterpret_cast<BYTE**>(0x91E00C);if(!manager||!manager[0x118])return;
  DWORD now=GetTickCount();if(now-eventLastTick<100)return;eventLastTick=now;
@@ -105,6 +155,9 @@ static void TickEventBridgeImpl(){
  unsigned breakers=0,hiding=0,nearby=0,models=0,emitters=0,breakerMap=0,fieldModels=0,fieldEmitters=0;
  unsigned speedModels=0,speedEmitters=0,speedVisible=0,freeSpeedModels=0;
  const bool freeRoam=race&&race->mPlayMode==NFSPluginSDK::MW05::GRaceStatus::PlayMode::Roaming;
+#ifdef W2C_PUBLIC_BUILD
+ TickPublicCityRings(manager,freeRoam);
+#endif
  for(unsigned n=0;n<count;++n){auto icon=icons[n];if(!icon)continue;
   const bool speed=(icon->type==13||icon->type==14)&&speedIcons.count(icon);
   // Type 13 is a camera in both the native freeroam milestone list and a
@@ -143,7 +196,7 @@ static void TickEventBridgeImpl(){
  }
  if(worldLogEnabled&&now-eventLastLog>3000){eventLastLog=now;Log("EVENT_ICONS total=%u breakers=%u breaker_map=%u hiding=%u nearby=%u models=%u emitters=%u field_models=%u field_emitters=%u pursuit_shown=%u hiding_shown=%u speed_points=%u speed_models=%u speed_emitters=%u speed_visible=%u freeroam_camera_models=%u native_speed_list=1",count,breakers,breakerMap,hiding,nearby,models,emitters,fieldModels,fieldEmitters,manager[0x2C8],manager[0x2C9],unsigned(speedIcons.size()),speedModels,speedEmitters,speedVisible,freeSpeedModels);}
 }
-static void TickEventBridge(){__try{TickEventBridgeImpl();}__except(EventFault(GetExceptionInformation())){eventBridgeActive=false;}}
+static void TickEventBridge(){__try{TickEventBridgeImpl();}__except(EventFault(GetExceptionInformation())){eventEffectsActive=false;}}
 // Retain only native race barrier entries from the game's culled draw list.
 // The original draw function still applies its native visibility/pass flags.
 // The list contains native model, transform and instance pointers: no guessed

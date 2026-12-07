@@ -28,22 +28,22 @@ static class SourceExport {
   }}
   foreach(var a in s.Materials){
    if(a.VertexSetIndex<0||a.VertexSetIndex>=s.VertexSets.Count||a.Indices.Length%3!=0||a.Indices.Any(i=>i>=s.VertexSets[a.VertexSetIndex].Count))throw new InvalidDataException("Source index bounds");
-   long start=ms.Position;var name=Encoding.UTF8.GetBytes(a.Name??"");w.Write(a.Hash);w.Write(a.Flags);w.Write(a.NumVerts);w.Write(a.VertexSetIndex);w.Write(a.Indices.Length);w.Write(a.DiffuseTextureHash);w.Write(a.NormalTextureHash??0);w.Write(a.SpecularTextureHash??0);w.Write((a.NormalTextureHash.HasValue?1u:0)|(a.SpecularTextureHash.HasValue?2u:0));w.Write(a is CarbonMaterial ca?ca.EffectId:0);w.Write(a is CarbonMaterial cb?cb.IndexStart:0);V(w,a.MinPoint);V(w,a.MaxPoint);w.Write(name.Length);w.Write(new byte[56]);
+   long start=ms.Position;var name=Encoding.UTF8.GetBytes(a.Name??"");w.Write(a.Hash);w.Write(a.Flags);w.Write(a.NumVerts);w.Write(a.VertexSetIndex);w.Write(a.Indices.Length);w.Write(a.DiffuseTextureHash);w.Write(a.NormalTextureHash??0);w.Write(a.SpecularTextureHash??0);w.Write((a.NormalTextureHash.HasValue?1u:0)|(a.SpecularTextureHash.HasValue?2u:0));w.Write(a is UndercoverMaterial uc?uc.EffectId:a is CarbonMaterial ca?ca.EffectId:0);w.Write(a is CarbonMaterial cb?cb.IndexStart:0);V(w,a.MinPoint);V(w,a.MaxPoint);w.Write(name.Length);w.Write(new byte[56]);
    if(ms.Position-start!=128)throw new InvalidDataException("Source material header");w.Write(name);while(ms.Position%4!=0)w.Write((byte)0);foreach(var i in a.Indices)w.Write(i);while(ms.Position%4!=0)w.Write((byte)0);
   }
   foreach(var marker in s.EnvironmentPositionMarkers){w.Write(marker.Length);w.Write(marker);while(ms.Position%4!=0)w.Write((byte)0);}
   if(s is CarbonObject morph)foreach(var h in morph.MorphTargets)w.Write(h);
   w.Flush();if(ms.Length>64*1024*1024)throw new InvalidDataException("Source model import bound");return ms.ToArray();
  }
- static byte[] Scene(ScenerySection s){
+ internal static byte[] Scene(ScenerySection s){
   using var ms=new MemoryStream();using var w=new BinaryWriter(ms,Encoding.UTF8,true);
   w.Write(Encoding.ASCII.GetBytes("W2SSCNE1"));w.Write(1u);w.Write(32u);w.Write(s.SectionNumber);w.Write(s.Infos.Count);w.Write(s.Instances.Count);w.Write(0u);
   foreach(var i in s.Infos){if(i.SourceRaw.Length!=72||i.LodKeys.Length!=4)throw new InvalidDataException("Complete source scenery info required");w.Write(i.SourceRaw);}
   foreach(var i in s.Instances){if(i.SourceRaw.Length!=96||i.InfoIndex<0||i.InfoIndex>=s.Infos.Count)throw new InvalidDataException("Complete source scenery instance required");w.Write(i.SourceRaw);}
   w.Flush();return ms.ToArray();
  }
- static object TextureMeta(Texture t)=>new{hash=t.TexHash.ToString("x8"),t.Name,t.TypeHash,t.Width,t.Height,t.MipMapCount,t.Format,compression=(byte)t.CompressionType,t.AlphaUsageType,t.AlphaBlendType,t.RenderFlags,t.TilableUV,t.ScrollType,t.ScrollTimeStep,t.ScrollSpeedS,t.ScrollSpeedT,t.OffsetS,t.OffsetT,t.ScaleS,t.ScaleT,sourceHeaderHex=Convert.ToHexString(t.SourceHeader).ToLowerInvariant(),sourceDataSha256=Sha(t.Data),sourcePaletteSha256=t.Palette is null?null:Sha(t.Palette)};
- sealed class Container:IDisposable {
+ internal static object TextureMeta(Texture t)=>new{hash=t.TexHash.ToString("x8"),t.Name,t.TypeHash,t.Width,t.Height,t.MipMapCount,t.Format,compression=(byte)t.CompressionType,t.AlphaUsageType,t.AlphaBlendType,t.RenderFlags,t.TilableUV,t.ScrollType,t.ScrollTimeStep,t.ScrollSpeedS,t.ScrollSpeedT,t.OffsetS,t.OffsetT,t.ScaleS,t.ScaleT,sourceHeaderHex=Convert.ToHexString(t.SourceHeader).ToLowerInvariant(),sourceDataSha256=Sha(t.Data),sourcePaletteSha256=t.Palette is null?null:Sha(t.Palette)};
+ internal sealed class Container:IDisposable {
   readonly FileStream stream;readonly StreamWriter index;public long Count{get;private set;}
   public Container(string root,string name){stream=new FileStream(Path.Combine(root,name+".sourceir"),FileMode.CreateNew,FileAccess.Write,FileShare.Read);index=new StreamWriter(new FileStream(Path.Combine(root,name+".jsonl"),FileMode.CreateNew),new UTF8Encoding(false));}
   public void Add(string key,byte[] data,object metadata){while(stream.Position%64!=0)stream.WriteByte(0);long offset=stream.Position;stream.Write(data);index.WriteLine(JsonSerializer.Serialize(new{key,offset,bytes=data.LongLength,sha256=Sha(data),metadata},Json));Count++;}
@@ -55,18 +55,11 @@ static class SourceExport {
    var modelHashes=new Dictionary<uint,string>();var textureHashes=new Dictionary<uint,string>();var sourceRows=new List<object>();var invalid=new List<object>();var textureRefs=new HashSet<uint>();var modelRefs=new HashSet<uint>();var textureVariants=new List<object>();
    foreach(var input in config.RootElement.GetProperty("files").EnumerateArray()){
     var role=input.GetProperty("role").GetString()!;bool selected=input.TryGetProperty("import",out var explicitImport)?explicitImport.GetBoolean():role is "x360" or "global-globalb" or "global-ingamea" or "global-ingameb";if(!selected)continue;var path=input.GetProperty("path").GetString()!;string fileHash;using(var f=File.OpenRead(path))fileHash=Convert.ToHexString(SHA256.HashData(f)).ToLowerInvariant();sourceRows.Add(new{role,path,bytes=new FileInfo(path).Length,sha256=fileHash});Console.WriteLine(JsonSerializer.Serialize(new{phase="source-ir-import",role,path}));Console.Out.Flush();
-    var optionalTextureBank=input.TryGetProperty("missingTextureFallbacks", out var fallbacks);
-    var cm=new ChunkManager(GameDetector.Game.Carbon);
-    try { cm.Read(path); }
-    catch (Exception e) when (optionalTextureBank && e is (IOException or ArgumentException or FormatException
-        or InvalidDataException or NotSupportedException or IndexOutOfRangeException or OverflowException))
+    var cm=new ChunkManager(GameDetector.Game.Carbon);cm.Read(path);
+    if (input.TryGetProperty("missingTextureFallbacks", out var fallbacks))
     {
-     Console.WriteLine(JsonSerializer.Serialize(new{phase="optional-carbon-bank-skipped",role,error=e.Message}));
-     continue;
-    }
-    if (optionalTextureBank)
-    {
-     var remaining = fallbacks.EnumerateObject().Select(item => Convert.ToUInt32(item.Name, 16)).ToHashSet();
+     var remaining = fallbacks.EnumerateObject()
+      .ToDictionary(item => Convert.ToUInt32(item.Name, 16), item => item.Value.GetString());
      foreach (var existing in textureHashes.Keys)
       remaining.Remove(existing);
      foreach (var chunk in cm.Chunks)
@@ -75,13 +68,13 @@ static class SourceExport {
        continue;
       foreach (var texture in pack.Textures)
       {
-       if (!remaining.Contains(texture.TexHash))
+       if (!remaining.TryGetValue(texture.TexHash, out var expectedHash))
         continue;
        using var image = new MemoryStream();
        texture.GenerateImage(image);
        var data = image.ToArray();
        var hash = Sha(data);
-       if (data.Length <= 128 || !data.AsSpan(0,4).SequenceEqual("DDS "u8))
+       if (hash != expectedHash)
         continue;
        textureHashes.Add(texture.TexHash, hash);
        var origin = new { role, offset = chunk.Offset, chunk = chunk.Id.ToString("x8") };
@@ -89,6 +82,8 @@ static class SourceExport {
        remaining.Remove(texture.TexHash);
       }
      }
+     if (remaining.Count != 0)
+      throw new InvalidDataException("Carbon texture data did not match the supported bank: " + role);
      continue;
     }
     foreach(var c in cm.Chunks){

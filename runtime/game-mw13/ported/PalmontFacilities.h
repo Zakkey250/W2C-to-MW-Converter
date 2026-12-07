@@ -2,6 +2,8 @@
 #include <NFSPluginSDK/Game.MW05/Types/IPlayer.h>
 #include "PalmontFacilityData.h"
 #ifdef W2C_PUBLIC_BUILD
+#include "TriCityFacilities.h"
+static void ReleasePublicCityRings();
 namespace palmont_facility {
 using NFSPluginSDK::MW05::IPlayer;
 using MenuOpen=void(__thiscall*)(void*);
@@ -14,6 +16,12 @@ static int nearby=-1,cooldownEntry=-1,returnFacility=-1;
 static DWORD cooldownStart=0;
 static const auto safehouse=reinterpret_cast<const char*>(0x8A055C);
 static const auto customshop=reinterpret_cast<const char*>(0x8A0548);
+static const auto carlot=reinterpret_cast<const char*>(0x8A0554);
+
+static const TriCityFacility* CityFacility(int index){
+ const int slot=index-int(std::size(palmontFacilities));
+ return slot>=0&&size_t(slot)<publicCityFacilities.size()?publicCityFacilities[slot]:nullptr;
+}
 
 static BYTE* Manager(){return *reinterpret_cast<BYTE**>(0x91E00C);}
 static bool Roaming(){
@@ -62,17 +70,30 @@ static int Nearest(IPlayer* player){
   const auto d=Sub(pos,f.position);const float distance=d.x*d.x+d.z*d.z;
   if(std::abs(d.y)<4.f&&distance<closest){closest=distance;index=int(i);}
  }
+ for(unsigned i=0;i<publicCityFacilities.size();++i){
+  const auto d=Sub(pos,TriCityGamePosition(publicCityFacilities[i]->ring));
+  const float distance=d.x*d.x+d.z*d.z;
+  if(std::abs(d.y)<2.f&&distance<16.f&&distance<closest){
+   closest=distance;index=int(std::size(palmontFacilities)+i);
+  }
+ }
  return index;
 }
-static const char* SelectedType(){return shop?customshop:safehouse;}
+static const char* SelectedType(int index){
+ if(const auto* city=CityFacility(index)){
+  if(city->type==9)return carlot;
+  return city->type==10?customshop:safehouse;
+ }
+ return shop?customshop:safehouse;
+}
 static bool OwnPrompt(void* menu){
  if(!menu)return false;
  auto data=static_cast<const BYTE*>(menu);
  const auto type=*reinterpret_cast<const char* const*>(data+0x14);
- return !*reinterpret_cast<const unsigned*>(data+0x18)&&(type==safehouse||type==customshop);
+ return nearby>=0&&!*reinterpret_cast<const unsigned*>(data+0x18)&&type==SelectedType(nearby);
 }
-static void Show(void* menu){
- reinterpret_cast<void(__thiscall*)(void*,const char*)>(0x57BDE0)(menu,SelectedType());
+static void Show(void* menu,int index){
+ reinterpret_cast<void(__thiscall*)(void*,const char*)>(0x57BDE0)(menu,SelectedType(index));
 }
 static void Hide(void* menu){
  if(OwnPrompt(menu))reinterpret_cast<MenuOpen>(0x57BEA0)(menu);
@@ -80,12 +101,17 @@ static void Hide(void* menu){
 static void Open(void* menu,int index){
  const int previous=returnFacility;
  returnFacility=index;exitRead=false;
+ ReleasePublicCityRings();
  // The stock custom shop may reject a player with no owned car.
  const auto next=*reinterpret_cast<unsigned*>(0x920390);
  reinterpret_cast<MenuOpen>(0x58C640)(menu);
  const bool queued=next!=*reinterpret_cast<unsigned*>(0x920390);
  if(!queued)returnFacility=previous;
- Log("PALMONT_FACILITY_NATIVE_MENU entry=%08X shop=%u queued=%u",palmontFacilities[index].entry,unsigned(shop),unsigned(queued));
+ if(!worldLogEnabled)return;
+ if(const auto* city=CityFacility(index))
+  Log("TRICITY_FACILITY_NATIVE_MENU site=%u type=%u",TriCityFacilityNumber(*city),city->type);
+ else
+  Log("PALMONT_FACILITY_NATIVE_MENU entry=%08X shop=%u queued=%u",palmontFacilities[index].entry,unsigned(shop),unsigned(queued));
 }
 static bool Engage(){
  if(!installed||nearby<0||!W2MW_IsWorldActiveV1())return false;
@@ -94,12 +120,17 @@ static bool Engage(){
  if(!manager||!player||!CanPrompt(manager)||Nearest(player)!=nearby)return false;
  auto menu=Menu(player);if(!OwnPrompt(menu))return false;
  if(auto pursuit=Pursuit(manager)){
-  if(shop||!IsCooldown(pursuit))return true;
+  if(SelectedType(nearby)!=safehouse||!IsCooldown(pursuit))return true;
   cooldownEntry=nearby;cooldownStart=GetTickCount();
   auto vtable=*reinterpret_cast<void***>(pursuit);
   returnFacility=nearby;exitRead=false;
+  ReleasePublicCityRings();
   reinterpret_cast<MenuOpen>(vtable[0x130/4])(pursuit);
-  Log("PALMONT_FACILITY_COOLDOWN entry=%08X",palmontFacilities[nearby].entry);
+  if(worldLogEnabled){
+   if(const auto* city=CityFacility(nearby))
+    Log("TRICITY_FACILITY_COOLDOWN site=%u",TriCityFacilityNumber(*city));
+   else Log("PALMONT_FACILITY_COOLDOWN entry=%08X",palmontFacilities[nearby].entry);
+  }
  }else Open(menu,nearby);
  return true;
 }
@@ -112,12 +143,16 @@ static unsigned** __fastcall Command(void* self,void*,unsigned** out){
 }
 static void __fastcall ApplyExitPose(void* self,void*,Vec3* position,Vec3* forward){
  if(!installed||returnFacility<0||!position||!forward){originalExitPose(self,position,forward);return;}
- const auto& facility=palmontFacilities[returnFacility];
- const float radians=facility.heading*(-0.01745329252f);
- *position=facility.exit;
+ const auto* city=CityFacility(returnFacility);
+ const float heading=city?city->heading:palmontFacilities[returnFacility].heading;
+ const float radians=heading*(-0.01745329252f);
+ *position=city?TriCityGamePosition(city->exit):palmontFacilities[returnFacility].exit;
  *forward={std::sin(radians),0,std::cos(radians)};
  exitRead=true;
- Log("PALMONT_FACILITY_EXIT respawn=%08X",facility.respawn);
+ if(worldLogEnabled){
+  if(city)Log("TRICITY_FACILITY_EXIT site=%u",TriCityFacilityNumber(*city));
+  else Log("PALMONT_FACILITY_EXIT respawn=%08X",palmontFacilities[returnFacility].respawn);
+ }
 }
 static void Update(){
  if(!installed)return;
@@ -139,25 +174,30 @@ static void Update(){
    // Results screens can stay open indefinitely while the driver reads
    // them. Resume the entry only after normal free-roam input returns.
    const int entry=cooldownEntry;cooldownEntry=-1;
-   if(Nearest(player)==entry){shop=false;Show(menu);Open(menu,entry);}
+   if(Nearest(player)==entry){shop=false;Show(menu,entry);Open(menu,entry);}
    else returnFacility=-1;
   }
   return;
  }
- const int next=CanPrompt(manager)?Nearest(player):-1;
+ int next=CanPrompt(manager)?Nearest(player):-1;
+ if(const auto* city=CityFacility(next);city&&city->type!=8&&Pursuit(manager))next=-1;
  if(next!=nearby){
   if(nearby>=0)Hide(menu);
   nearby=next;shop=false;
   if(nearby>=0){
-   Show(menu);
-   Log("PALMONT_FACILITY_ENTRY entry=%08X selector=Home",palmontFacilities[nearby].entry);
+   Show(menu,nearby);
+   if(worldLogEnabled){
+    if(const auto* city=CityFacility(nearby))
+     Log("TRICITY_FACILITY_ENTRY site=%u type=%u",TriCityFacilityNumber(*city),city->type);
+    else Log("PALMONT_FACILITY_ENTRY entry=%08X selector=Home",palmontFacilities[nearby].entry);
+   }
   }
  }
- if(nearby>=0&&pressed&&manager[0x2CE]){
-  shop=!shop;Show(menu);
+ if(nearby>=0&&!CityFacility(nearby)&&pressed&&manager[0x2CE]){
+  shop=!shop;Show(menu,nearby);
   Log("PALMONT_FACILITY_CHOICE shop=%u",unsigned(shop));
  }
- if(nearby>=0&&!manager[0x2CE]&&shop){shop=false;Show(menu);}
+ if(nearby>=0&&!manager[0x2CE]&&shop){shop=false;Show(menu,nearby);}
 }
 }
 static void TickPalmontFacilities(){

@@ -212,9 +212,7 @@ def prepare_carbon(source, native, carbon_rows, mw_rows, template, output, impor
     return records, carbon, carbon_groups, set(selected), namespace, sorted(fallback)
 
 
-def compile_emitters(source, output, *, prepared=None, compiled_rows=()):
-    output.mkdir(parents=True, exist_ok=True)
-    records = prepared[0] if prepared else groups(source)
+def converted_emitter_groups(prepared, compiled_rows):
     mapped = row_index(compiled_rows)
     selected = {}
     if prepared:
@@ -227,6 +225,13 @@ def compile_emitters(source, output, *, prepared=None, compiled_rows=()):
                          for ref in references(fields["Emitters"]))
             compiled = mapped["emittergroup", namespace + "env_emittergroup_" + name]
             selected[key] = (name, name, int(compiled["hash"], 16), float(fields.get("FarClip", "150")), repeat)
+    return selected
+
+
+def compile_emitters(source, output, *, prepared=None, compiled_rows=(), packed_groups=None):
+    output.mkdir(parents=True, exist_ok=True)
+    records = prepared[0] if prepared else groups(source)
+    selected = converted_emitter_groups(prepared, compiled_rows) if packed_groups is None else packed_groups
     counters, omissions, aliases = Counter(), Counter(), Counter()
     payload, seen = bytearray(), set()
     for effect, section, extra, original in records:

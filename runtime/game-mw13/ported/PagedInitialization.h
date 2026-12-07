@@ -6,6 +6,9 @@
 #ifdef W2C_PUBLIC_BUILD
 #include "../../format/CollisionAddon.h"
 #endif
+#ifdef W2C_TRICITYBAY_TRIAL
+#include "TriCityBayTrial.h"
+#endif
 static bool V2InitializePacks(){try{
 #ifdef W2C_PUBLIC_BUILD
  v2Store.open(std::filesystem::path(root)/sourcePublicGeneration/"World",sourcePublicIndexSha);
@@ -26,34 +29,13 @@ static bool V2InitializePacks(){try{
   const auto path=std::filesystem::path(root)/"W2CMWPublic"/"AddOns"/"collision.json";
   if(std::filesystem::exists(path)){
    w2v2disk::File file(path);
-   const auto patchBytes=file.read(0,file.size,w2collision::MaxManifestBytes);
-   const auto patch=w2v2disk::parse(patchBytes,w2collision::MaxManifestBytes);
+   const auto patch=w2v2disk::parse(file.read(0,file.size,w2collision::MaxManifestBytes),w2collision::MaxManifestBytes);
    auto closures=ReadWorldClosureAddon(patch);
-   const auto authoredPath=path.parent_path()/"authored-props.json";
-   auto authored=std::filesystem::exists(authoredPath)?ReadAuthoredProps(authoredPath,w2v2disk::sha(patchBytes)):std::vector<AuthoredPropPlacement>{};
    auto geometry=w2geometry::read(patch,path.parent_path(),w2v2disk::sha(v2CachedMaterials),
                                   [](unsigned section){return v2Store.page(section).sha;});
    for(const auto& [section,page]:geometry)
     w2v2disk::need(sections.count(section)&&!closures.draws.count(section),"geometry addon page conflicts with closure draws");
    auto merged=w2collision::apply(bytes,patch,sourcePublicBuild);
-   auto roadEnvironment=w2road::read(path.parent_path()/"road-environment.json",sourcePublicBuild,w2v2disk::sha(patchBytes));
-   auto groundEnvironment=w2road::read(path.parent_path()/"authored-ground.json",sourcePublicBuild,w2v2disk::sha(patchBytes));
-   if(worldLogEnabled&&!roadEnvironment.volumes.empty())Log("ROAD_ENVIRONMENT_ACTIVE volumes=%u",unsigned(roadEnvironment.volumes.size()));
-   authoredRoadEnvironment=std::move(roadEnvironment);
-   try {
-    const auto lightPath=path.parent_path()/"tunnel-lights.json";
-    if(std::filesystem::exists(lightPath))
-     tunnelAddonLights=ReadTunnelAddonLights(lightPath,sourcePublicBuild,w2v2disk::sha(patchBytes),geometry);
-   } catch(const std::exception& error) {
-    if(worldLogEnabled)Log("WORLD_TUNNEL_ADDON_LIGHTS_REFUSED reason=%s",error.what());
-   }
-   try {
-    const auto propsPath=path.parent_path()/"rockport-cushions.json";
-    if(std::filesystem::exists(propsPath))
-     rockportCushions=ReadRockportCushions(propsPath,w2v2disk::sha(patchBytes),geometry);
-   } catch(const std::exception& error) {
-    if(worldLogEnabled)Log("ROCKPORT_CUSHIONS_REFUSED reason=%s",error.what());
-   }
    for(const auto& [section,page]:geometry){
     auto& header=sections.at(section).header;
     auto bounds=&header.minimum.x;
@@ -62,9 +44,6 @@ static bool V2InitializePacks(){try{
    }
    bytes=std::move(merged);
    worldClosureAddon=std::move(closures);
-    authoredGroundEnvironment=std::move(groundEnvironment);
-    if(worldLogEnabled&&!authoredGroundEnvironment.volumes.empty())Log("AUTHORED_GROUND_ACTIVE triangles=%u bank_recovery=2.5",unsigned(authoredGroundEnvironment.volumes.size()));
-    authoredPropPlacements=std::move(authored);
    worldGeometryAddon=std::move(geometry);
    collisionCount=w2v2disk::r32(bytes,8);
    Log("COLLISION_ADDON_ACTIVE walls=%u floor=%u",unsigned(patch["removeWalls"].size()),unsigned(patch["addFloor"].size()));
@@ -74,6 +53,10 @@ static bool V2InitializePacks(){try{
     Log("WORLD_GEOMETRY_ADDON_ACTIVE pages=%u",unsigned(worldGeometryAddon.size()));
   }
  } catch(const std::exception& error) { Log("COLLISION_ADDON_REFUSED reason=%s",error.what()); }
+#endif
+#ifdef W2C_TRICITYBAY_TRIAL
+ LoadTriCityBayTrial(bytes);
+ collisionCount=w2v2disk::r32(bytes,8);
 #endif
  if(!collision.LoadBytes(bytes,collisionCount))throw std::runtime_error("native collision load failed");
  auto calibration=w2v2disk::parse(SourceBytes(71,"world-and-radar-calibration"),65536);auto p=calibration.at("parameters");w2v2disk::need(p.is_array()&&p.size()==4&&w2v2disk::str(calibration["sourceSha256"])==v2Store.find(70,"world-and-radar-map").sha,"original map calibration identity");double sx=w2v2disk::number(p[0]),ox=w2v2disk::number(p[1]),sy=w2v2disk::number(p[2]),oy=w2v2disk::number(p[3]);w2v2disk::need(sx>.01&&sx<10&&sy>.01&&sy<10,"original map scale bounds");world_radar::World={float(-6016-ox/sx),float(546+(oy-2048)/sy),float(2048/((sx+sy)*.5)),0};
@@ -114,4 +97,7 @@ static void V2EffectiveMaterials(){
  if(worldLogEnabled)Log("PUBLIC_NIGHT_WINDOW_LAYERS count=%u",unsigned(envNightOverlays.size()));
 #endif
  std::size_t at=128+std::size_t(count)*88;for(unsigned i=0;i<w2v2disk::r32(bytes,16);++i){EnvironmentAnimation a{w2v2disk::r32(bytes,at),w2v2disk::r32(bytes,at+4),{}};unsigned n=w2v2disk::r32(bytes,at+8);at+=12;for(unsigned j=0;j<n;++j){auto hash=w2v2disk::r32(bytes,at);at+=4;a.frames.push_back(hash);envFrames[hash]={i,j};}envAnimations.push_back(std::move(a));}
+#ifdef W2C_TRICITYBAY_TRIAL
+ InstallTriCityBayMaterials();
+#endif
 }

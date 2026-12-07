@@ -6,6 +6,7 @@ struct EnvironmentMotion {
  float angle[3]{},phase[3]{};int sign[3]{1,1,1},hold[3]{};
  std::array<std::vector<float>,3> waves;
  D3DMATRIX current{};
+ bool poseDirty=true;
 };
 struct EnvironmentModel {CpuSection cpu;Section gpu;};
 static std::vector<EnvironmentMotion> envMotions;
@@ -30,14 +31,30 @@ static void LoadEnvironmentDynamics(){if(sourceRuntime){LoadSourceEnvironmentDyn
 }
 static float EnvironmentPlaybackRate(unsigned packed){unsigned whole=packed>>4;if(!whole)whole=1;return whole+(packed&15)/15.f;}
 static void TickEnvironmentMotions(){if(!envMotionsReady)return;float dt=envMotionTime<0?0:std::clamp(envWorldTime-envMotionTime,0.f,.25f);envMotionTime=envWorldTime;envMotionRemainder+=dt;unsigned steps=unsigned(envMotionRemainder*60);envMotionRemainder-=steps/60.f;
- for(auto& m:envMotions){float rate=EnvironmentPlaybackRate(m.scale);if(m.count){float frame=envWorldTime*15*rate;unsigned span=m.bits&0x3fffffffu;if(!span)span=m.count;if(m.bits&0x80000000)frame=std::fmod(frame,float(span));else frame=std::min(frame,float(span-1));if(m.bits&0x40000000){float ping=std::fmod(envWorldTime*15*rate,float(span*2));frame=ping<span?ping:span*2-ping-1;}unsigned a=std::min(unsigned(frame),m.count-1),b=std::min(a+1,m.count-1);float t=frame-a;for(unsigned i=0;i<16;++i)(&m.current._11)[i]=(&m.frames[a]._11)[i]*(1-t)+(&m.frames[b]._11)[i]*t;}
-  else {for(unsigned step=0;step<steps;++step)for(unsigned axis=0;axis<3;++axis){auto& wave=m.waves[axis];if(wave.empty())m.angle[axis]=std::fmod(m.angle[axis]+m.rotation[axis]*rate/120.f,360.f);else if(m.hold[axis])--m.hold[axis];else {m.phase[axis]+=rate/120.f;unsigned i=unsigned(m.phase[axis]*30);if(i>=wave.size()){i-=unsigned(wave.size());m.phase[axis]=0;m.sign[axis]=-m.sign[axis];}if(i==wave.size()/2)m.hold[axis]=10;m.angle[axis]=wave[std::min(i,unsigned(wave.size()-1))]*m.sign[axis];}}
-   auto rotate=EnvironmentIdentity();for(unsigned axis=0;axis<3;++axis){float a=m.angle[axis]*.01745329252f;auto r=EnvironmentIdentity();unsigned x=(axis+1)%3,y=(axis+2)%3;r.m[x][x]=r.m[y][y]=std::cos(a);r.m[x][y]=std::sin(a);r.m[y][x]=-std::sin(a);rotate=EnvironmentMultiply(rotate,r);}m.current=EnvironmentMultiply(rotate,m.initial);
-  }m.current._41-=6016;m.current._42+=546;
+ // Advance every simulated oscillator. Its angles, phase and hold counters
+ // stay continuous even when no view currently draws the source sector.
+ for(auto& m:envMotions){
+  if(m.count){m.poseDirty=true;continue;}
+  if(!steps)continue;
+  m.poseDirty=true;
+  const float rate=EnvironmentPlaybackRate(m.scale);
+  for(unsigned step=0;step<steps;++step)for(unsigned axis=0;axis<3;++axis){auto& wave=m.waves[axis];if(wave.empty())m.angle[axis]=std::fmod(m.angle[axis]+m.rotation[axis]*rate/120.f,360.f);else if(m.hold[axis])--m.hold[axis];else {m.phase[axis]+=rate/120.f;unsigned i=unsigned(m.phase[axis]*30);if(i>=wave.size()){i-=unsigned(wave.size());m.phase[axis]=0;m.sign[axis]=-m.sign[axis];}if(i==wave.size()/2)m.hold[axis]=10;m.angle[axis]=wave[std::min(i,unsigned(wave.size()-1))]*m.sign[axis];}}
  }
 }
+static void UpdateVisibleMotionPose(EnvironmentMotion& m){
+ if(!m.poseDirty||envMotionTime<0.f)return;
+ if(m.count){
+  const float rate=EnvironmentPlaybackRate(m.scale);
+  float frame=envMotionTime*15*rate;unsigned span=m.bits&0x3fffffffu;if(!span)span=m.count;if(m.bits&0x80000000)frame=std::fmod(frame,float(span));else frame=std::min(frame,float(span-1));if(m.bits&0x40000000){float ping=std::fmod(envMotionTime*15*rate,float(span*2));frame=ping<span?ping:span*2-ping-1;}unsigned a=std::min(unsigned(frame),m.count-1),b=std::min(a+1,m.count-1);float t=frame-a;for(unsigned i=0;i<16;++i)(&m.current._11)[i]=(&m.frames[a]._11)[i]*(1-t)+(&m.frames[b]._11)[i]*t;
+ }else{
+  auto rotate=EnvironmentIdentity();for(unsigned axis=0;axis<3;++axis){float a=m.angle[axis]*.01745329252f;auto r=EnvironmentIdentity();unsigned x=(axis+1)%3,y=(axis+2)%3;r.m[x][x]=r.m[y][y]=std::cos(a);r.m[x][y]=std::sin(a);r.m[y][x]=-std::sin(a);rotate=EnvironmentMultiply(rotate,r);}m.current=EnvironmentMultiply(rotate,m.initial);
+ }
+ m.current._41-=6016;m.current._42+=546;
+ m.poseDirty=false;
+}
 static void DrawEnvironmentMotions(const D3DMATRIX& clip,bool shaded){envMotionDraws=0;if(!envMotionsReady)return;EnvironmentMeshLights noLights;noLights.day.fill(~0u);noLights.night.fill(~0u);
- for(auto& motion:envMotions){if(motion.section!=26000&&zoneIndex!=~0u&&!zones[zoneIndex].sections.count(motion.section))continue;auto& model=envModels[motion.model];auto& h=model.cpu.header;Vec3 lo{FLT_MAX,FLT_MAX,FLT_MAX},hi{-FLT_MAX,-FLT_MAX,-FLT_MAX};for(unsigned i=0;i<8;++i){auto p=EnvironmentTransform({i&1?h.minimum.x:h.maximum.x,i&2?h.minimum.y:h.maximum.y,i&4?h.minimum.z:h.maximum.z},motion.current);lo.x=std::min(lo.x,p.x);lo.y=std::min(lo.y,p.y);lo.z=std::min(lo.z,p.z);hi.x=std::max(hi.x,p.x);hi.y=std::max(hi.y,p.y);hi.z=std::max(hi.z,p.z);}if(!VisibleBox(lo,hi,clip))continue;
+ const RenderFrustum frustum(clip);
+ for(auto& motion:envMotions){if(motion.section!=26000&&zoneIndex!=~0u&&!zones[zoneIndex].sections.count(motion.section))continue;UpdateVisibleMotionPose(motion);auto& model=envModels[motion.model];auto& h=model.cpu.header;Vec3 lo{FLT_MAX,FLT_MAX,FLT_MAX},hi{-FLT_MAX,-FLT_MAX,-FLT_MAX};for(unsigned i=0;i<8;++i){auto p=EnvironmentTransform({i&1?h.minimum.x:h.maximum.x,i&2?h.minimum.y:h.maximum.y,i&4?h.minimum.z:h.maximum.z},motion.current);lo.x=std::min(lo.x,p.x);lo.y=std::min(lo.y,p.y);lo.z=std::min(lo.z,p.z);hi.x=std::max(hi.x,p.x);hi.y=std::max(hi.y,p.y);hi.z=std::max(hi.z,p.z);}if(!frustum.Visible(lo,hi))continue;
   if(!model.gpu.vb){if(!sceneUploadBudget.Available(Clock()))continue;if(!Upload(model.cpu,model.gpu))continue;model.cpu.vertices.clear();model.cpu.normals.clear();model.cpu.indices.clear();model.cpu.gpuVertices.clear();model.cpu.shadowIndices.clear();}
   if(shaded)device->SetVertexShaderConstantF(5,&motion.current._11,4);else device->SetTransform(D3DTS_WORLD,&motion.current);
   device->SetStreamSource(0,model.gpu.vb,0,sizeof(EnvironmentVertex));device->SetIndices(model.gpu.ib);

@@ -18,11 +18,21 @@ BUS_TERMINAL_RAMP_ARTICLE = '42118fec2b08b0b2d2740d215d1610f60bf9280c37ab89491bd
 # snow topology in this scenery group, with otherwise enabled CARP instances.
 WINTER_SCENERY_KEY = '246874f1'
 
-def directory(p):
+def directory(p, *, allow_unpadded=False):
     marker=bytes(p[:128]).find(b'PRAC')
     if marker<0:raise ValueError('Collision CARP signature')
+    end=min(marker+65536,len(p)-15)
+    table_end=None
+    # An aligned World article table can end directly at the Name payload.
+    # The World parser may use that descriptor as a second exact boundary.
+    if allow_unpadded and bytes(p[marker+32:marker+36])==b'emaN':
+        size,count,relative=struct.unpack_from('<3I',p,marker+36)
+        table_end=marker+32+relative
+        if size&255!=2 or count or relative%16 or not marker+48<table_end<=end or table_end+(size>>8)>len(p):
+            raise ValueError('Collision Name descriptor range')
+        end=table_end
     result={}
-    for at in range(marker+16,min(marker+65536,len(p)-15),16):
+    for at in range(marker+16,end,16):
         tag,packed,count,relative=struct.unpack_from('<4I',p,at)
         if tag==0xaaaaaaaa:break
         name=bytes(p[at+2:at+4])
@@ -32,7 +42,8 @@ def directory(p):
         identity=(name[::-1].decode(),tag&65535)
         if identity in result:raise ValueError('Collision duplicate article identity')
         result[identity]=(p[start:start+size],count)
-    else:raise ValueError('Collision directory terminator')
+    else:
+        if table_end is None:raise ValueError('Collision directory terminator')
     if not result:raise ValueError('Collision empty directory')
     return result
 

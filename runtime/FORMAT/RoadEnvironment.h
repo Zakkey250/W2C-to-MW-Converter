@@ -8,19 +8,6 @@ struct Cover {bool tunnel=false;float floor=0,roof=0;};
 struct Environment {
  std::vector<Volume> volumes;
  std::map<std::pair<int,int>,std::vector<unsigned>> grid;
- float groundOrigin(Point p,float origin)const{
-  const auto it=grid.find({int(std::floor(p.x/64)),int(std::floor(p.y/64))});if(it==grid.end())return origin;
-  for(auto index:it->second){const auto& v=volumes[index];const auto a=v.p[0],b=v.p[1],c=v.p[2];
-   const double det=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
-   const double u=((p.x-a.x)*(c.y-a.y)-(p.y-a.y)*(c.x-a.x))/det;
-   const double w=((b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x))/det;
-   if(u<-.0001||w<-.0001||u+w>1.0001)continue;
-   const float floor=float(a.z+(b.z-a.z)*u+(c.z-a.z)*w);
-   // Native CARP has no bank height per lane. Recover only small penetration
-   // into an authored pavement; a separate deck remains outside this band.
-   if(floor>p.z&&floor<=p.z+2.5f)origin=std::max(origin,floor+.03f);
-  }return origin;
- }
  Cover at(Point p)const{
   const auto it=grid.find({int(std::floor(p.x/64)),int(std::floor(p.y/64))});if(it==grid.end())return {};
   for(auto index:it->second){const auto& v=volumes[index];const auto a=v.p[0],b=v.p[1],c=v.p[2];

@@ -98,6 +98,38 @@ static void (__cdecl* carbonBreakerOriginalNIS)(const void*);
 static bool InitialPlayerCenter(Vec3&);
 static DWORD sourceMomentPlayedAt=0;
 
+struct SourceCraneSite {
+ Vec3 booth;
+ Vec3 load;
+ NativeProp* pendingLoad=nullptr;
+};
+static SourceCraneSite sourceCraneSites[]={
+ {{-1741.78f,-548.80f,16.81f},{-1725.17f,-564.65f,26.22f}},
+ {{-1235.79f,-213.04f,25.99f},{-1213.79f,-221.38f,36.51f}},
+};
+
+static bool SourceCranePlacement(const NativeProp& prop,unsigned parameter,Vec3 position){
+ if(*reinterpret_cast<const unsigned*>(prop.record+40)!=parameter)return false;
+ const auto raw=reinterpret_cast<const float*>(prop.record+16);
+ const auto offset=Sub({raw[2],-raw[0],raw[1]},position);
+ return Dot(offset,offset)<0.25f;
+}
+
+static void QueueSourceCraneDrop(const NativeProp& booth){
+ constexpr unsigned boothAsset=0x9701E376,loadAsset=0xC6297049;
+ constexpr unsigned boothParameter=0x00B5DDA0,loadParameter=0xDE3B85BB;
+ if(!sourceRuntime||*reinterpret_cast<const unsigned*>(booth.record+32)!=boothAsset)return;
+ for(auto& site:sourceCraneSites){
+  if(!SourceCranePlacement(booth,boothParameter,site.booth))continue;
+  for(auto* load:activeProps){
+   if(*reinterpret_cast<const unsigned*>(load->record+32)!=loadAsset||
+      !SourceCranePlacement(*load,loadParameter,site.load))continue;
+   if(!load->sourceCraneTriggered)site.pendingLoad=load;
+   return;
+  }
+ }
+}
+
 static bool IsPublicCarbonMoment(const unsigned* args){
  const auto name=reinterpret_cast<const char*>(args[2]);
  const auto type=reinterpret_cast<const char*>(args[3]);
@@ -107,9 +139,8 @@ static bool IsPublicCarbonMoment(const unsigned* args){
  return true;
 }
 static bool PublicCarbonMomentEligible(unsigned id){
- if(id>=nativeProps.size())return false;
- const auto& prop=*nativeProps[id];
- if(!prop.nativeTouched||!propPursuitParameters.count(*reinterpret_cast<const unsigned*>(prop.record+32))||
+ const auto* prop=NativePropById(id);
+ if(!prop||(!prop->nativeTouched&&!prop->sourceCraneTriggered)||!propPursuitParameters.count(*reinterpret_cast<const unsigned*>(prop->record+32))||
     !W2MW_IsWorldActiveV1()||*reinterpret_cast<void**>(0x9885C8))
   return false;
  auto options=*reinterpret_cast<BYTE**>(0x91CF90);
@@ -118,7 +149,7 @@ static bool PublicCarbonMomentEligible(unsigned id){
  bool active=manager&&*reinterpret_cast<unsigned*>(manager)==0x891900&&
   reinterpret_cast<bool(__thiscall*)(void*)>(0x426D10)(manager);
  Vec3 player{};
- const auto raw=reinterpret_cast<const float*>(prop.record+16);
+ const auto raw=reinterpret_cast<const float*>(prop->record+16);
  const bool foundPlayer=InitialPlayerCenter(player);
  const auto offset=Sub(player,{raw[2],-raw[0],raw[1]});
  const bool nearby=foundPlayer&&Dot(offset,offset)<50.f*50.f;
@@ -197,8 +228,9 @@ static void __fastcall CarbonBreakerApplyExplosion(void* self,void*){
   const bool found=origin||(graphics&&reinterpret_cast<void*(__thiscall*)(void*,unsigned)>(0x620C60)(graphics,marker));
   // Native MW drops the entire explosion when a fragment model lacks the
   // Carbon marker. Use the same prop's native origin for adapted blasts.
-  useOrigin=mwProfile&&!found&&id<nativeProps.size()&&
-      propPursuitParameters.count(*reinterpret_cast<const unsigned*>(nativeProps[id]->record+32));
+  const auto* prop=NativePropById(id);
+  useOrigin=mwProfile&&!found&&prop&&
+      propPursuitParameters.count(*reinterpret_cast<const unsigned*>(prop->record+32));
   if(useOrigin)*markerField=originKey;
   if(worldLogEnabled&&propPursuitDiagnostics)
    Log("PUBLIC_PURSUIT_EXPLOSION_RESOLVE id=%u marker=%08X resolved=%u origin=%u fallback=%u speed=%.4f outer=%.4f inner=%.4f tick=%.5f",
@@ -258,7 +290,27 @@ static void LoadCarbonBreakerPrototype(){
   if(!memcmp(closest,closestGuard,sizeof(closestGuard))&&MH_CreateHook(closest,CarbonBreakerClosestMarker,reinterpret_cast<void**>(&carbonBreakerOriginalClosestMarker))==MH_OK&&MH_EnableHook(closest)==MH_OK){}else{carbonBreakerMoments=false;Log("CARBON_PB_REFUSED moment marker hook");}
  }
 }
+static bool RequestCraneDrop(void* sequence){
+ // The original droppedfromcrane_seq takes drop_triggered in the same
+ // IEngine slot and clock domain as PhysicsObject::ProcessStimulus.
+ auto vtable=*reinterpret_cast<void***>(sequence);
+ const float now=reinterpret_cast<float(__cdecl*)()>(0x6E8DE0)();
+ return reinterpret_cast<bool(__thiscall*)(void*,unsigned,float,void*,unsigned)>(vtable[13])(sequence,0x682CAF30,now,nullptr,2);
+}
+
 static void TickCarbonBreakerPrototype(){
+#ifdef W2C_PUBLIC_BUILD
+ for(auto& site:sourceCraneSites){
+  auto* load=std::exchange(site.pendingLoad,nullptr);
+  if(!load||!load->spawner||!load->initialized||load->sourceCraneTriggered)continue;
+  const auto sequence=*reinterpret_cast<void**>(static_cast<BYTE*>(load->spawner)+0x6C);
+  if(!sequence)continue;
+  // Consume the actual booth contact on the update thread, outside its physics factory.
+  load->sourceCraneTriggered=true;
+  load->sourceCraneTriggered=RequestCraneDrop(sequence);
+  if(propPursuitDiagnostics)Log("SOURCE_CRANE_DROP id=%u accepted=%u",load->id,unsigned(load->sourceCraneTriggered));
+ }
+#endif
  TickCarbonBreakerPoliceTest();
  TraceCarbonMoment();
  if(!carbonBreakerPrototype||carbonBreakerTriggered||!carbonBreakerAutoTrigger)return;
@@ -269,13 +321,7 @@ static void TickCarbonBreakerPrototype(){
   if(!carbonBreakerReadyAt)carbonBreakerReadyAt=GetTickCount();
   if(GetTickCount()-carbonBreakerReadyAt<8000)return;
   carbonBreakerTriggered=true;
-  // Original droppedfromcrane_seq stimulus: drop_triggered (0x682CAF30).
-  // Same IEngine slot, native simulation clock and QUEUE_ALLOW as
-  // PhysicsObject::ProcessStimulus (00669860); do not pass an engine to the
-  // System::ProcessStimulus entry point used by the diagnostic hook.
-  auto vtable=*reinterpret_cast<void***>(sequence);
-  float now=reinterpret_cast<float(__cdecl*)()>(0x6E8DE0)();
-  bool accepted=reinterpret_cast<bool(__thiscall*)(void*,unsigned,float,void*,unsigned)>(vtable[13])(sequence,0x682CAF30,now,nullptr,2);
+  const bool accepted=RequestCraneDrop(sequence);
   Log("CARBON_PB_STIMULUS_ACTIVE id=%u accepted=%u sequence=%p",p->id,unsigned(accepted),sequence);
  }
 }

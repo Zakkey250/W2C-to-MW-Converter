@@ -21,13 +21,22 @@ from preflight import (
     check_target, checked_folder, file_digest, has_sunset_pack, runtime_rows, sunset_resource_valid,
     sunset_config, sunset_row, texwizard_settings,
 )
-from package_layout import CORE, RULES, STREAM, stream_digest, target_core
-from components import LB_ARCHIVE, VCACHE_ARCHIVE, VCACHE_FILES, VCACHE_GUIDE
+from package_layout import CORE, RULES, STREAM, target_core
+from component_install import CITY, COMPONENT, UNITED, names_for, verify_component_worlds
+import rc7_atmosphere as atmosphere_runtime
 
 
 CONTROL = "W2CMWPublic"
 ASI = "W2CMWPublic.asi"
+SCRIPT_ASI = f"scripts/{ASI}"
+ATMOSPHERE_ASI = "scripts/W2CMWAtmosphere.asi"
+SHORELINE_FILES = (
+    "coastal-lod.bin", "coastal-lod.json", "manifest.json", "ocean-coverage.bin", "ocean-mask.txt",
+    "section-1884.w2p", "section-1908.w2p", "section-35680.w2p",
+)
 MANIFEST = f"{CONTROL}/installation.json"
+INSTALLER_STATE = f"{CONTROL}/installer-state.json"
+INSTALLER_FIELDS = {"atmosphereOwned", "rc7Profile", "rc7OwnedFiles", "runtimeSlot"}
 SETTINGS = f"{CONTROL}/runtime.ini"
 ROLLBACK_EXE = f"{CONTROL}/W2CMW-Rollback.exe"
 ROLLBACK_RECEIPT = f"{CONTROL}/last-rollback.json"
@@ -35,53 +44,19 @@ ROLLBACK_SOURCE = (
     Path(__file__).with_name("bin") if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parents[1] / "evidence/public-converter-2.0.0/desktop-build/rollback"
 ) / "W2CMW-Rollback.exe"
-FILES_TO_COMMIT = (*CORE, STREAM, SETTINGS, ASI, ROLLBACK_EXE, ROLLBACK_RECEIPT, MANIFEST)
-COMPONENT_STATE = f"{CONTROL}/components.json"
-
-
-def component_paths():
-    catalog = json.loads(Path(__file__).with_name("components-catalog.json").read_bytes())
-    roads = tuple(f"{CONTROL}/AddOns/{name}" for name in catalog["addonFiles"])
-    lb = tuple(catalog["lbx64Files"])
-    optional = (f"{CONTROL}/Optional/AddOn/game/TRACKS/L2RA.BUN",
-                f"{CONTROL}/Optional/AddOn/INSTALL.txt",
-                *(f"{CONTROL}/Optional/AddOn/game/{name}" for name in roads),
-                f"{CONTROL}/Optional/LBx64/{LB_ARCHIVE}",
-                f"{CONTROL}/Optional/LBx64/README-LBx64.txt",
-                f"{CONTROL}/Optional/VCache/{VCACHE_ARCHIVE}",
-                f"{CONTROL}/Optional/VCache/{VCACHE_GUIDE}")
-    from install_components import LB_MODULES, VCACHE_MODULES, legacy_module_paths
-    return (*roads, *lb, *VCACHE_FILES, *optional, *legacy_module_paths(LB_MODULES + VCACHE_MODULES), COMPONENT_STATE)
-
-
-FILES_TO_COMMIT += component_paths()
-
-
-def allowed_component(name):
-    from install_components import LB_MODULES, VCACHE_MODULES, legacy_module_path
-    return name in FILES_TO_COMMIT or legacy_module_path(name, LB_MODULES + VCACHE_MODULES)
-
+FILES_TO_COMMIT = (*CORE, STREAM, SETTINGS, ASI, SCRIPT_ASI, *atmosphere_runtime.TARGETS,
+                   *(f"{CONTROL}/Shoreline/{name}" for name in SHORELINE_FILES),
+                   ROLLBACK_EXE, ROLLBACK_RECEIPT, INSTALLER_STATE, MANIFEST)
 SUNSET_TO_COMMIT = (*SUNSET_FILES, TEXWIZARD_CONFIG, TEXWIZARD_ASI)
 SUNSET_TRANSACTION = f"{CONTROL}/sunset-transaction.json"
 DEFAULT_INI = (
-    "; Restart the game to apply changes. / 設定変更後はゲームを再起動してください。\r\n"
-    "[Debug]\r\n; Detailed logging (0/1). / 詳細ログの有効化（0/1）。\r\nLogging=0\r\n\r\n"
-    "[Renderer]\r\n; Forward draw distance in meters. / 進行方向の描画距離（メートル）。\r\n"
-    "ForwardDrawMeters=1000\r\n; Forward prefetch distance in meters. / 進行方向の先読み距離（メートル）。\r\n"
-    "ForwardPrefetchMeters=1200\r\n; Draw distance fade in milliseconds. / 描画切り替えのフェード時間（ミリ秒）。\r\n"
-    "ForwardFadeMs=250\r\n; Frame telemetry when logging is enabled. / ログ有効時のフレーム計測。\r\n"
-    "FrameTelemetry=0\r\n; Present timing when logging is enabled. / ログ有効時の画面出力時間の記録。\r\n"
-    "ProfilePresent=0\r\n\r\n[Streaming]\r\n"
-    "; Keep geometry views mapped (0/1). / 地形ジオメトリをマッピングしたまま保持します（0/1）。\r\n"
-    "ResidentGeometryViews=1\r\n"
-).encode("utf-16")
+    b"[Debug]\r\nLogging=0\r\n\r\n[Renderer]\r\nFrameTelemetry=0\r\nProfilePresent=0\r\n"
+    b"ForwardDrawMeters=2000\r\nForwardPrefetchMeters=2000\r\n"
+)
 MIN_FREE_BYTES = 50 * 1024**3
 # These previews use the same verified world format. Install the converter's
 # current ASI after validating the selected package's own manifest and assets.
 UPGRADEABLE_PREVIEWS = {
-    "7093c13166effd367f9be1af83fbe3aac9e84445b8eefca8ec039eb4a14be1da",
-    "76bb735bced9afdc46099a0d4aaa7adbb3cfe222f1511b8dbafcac28168a5220",
-    "f76d7f02a63b14f989a1ddae89fcda5a03bcf72b24bda48fde4c20f3c2259b89",
     "cd8af723b1e266edf612d26064dcb13c230c6a33319df61db91e1a987af698d8",
     "b8cd1845237a56e0e9d97a1d7b41eafac1a47563e995caf1e44ff93d52bc108a",
     "ee18686aec1e035d62124927de08344eb59ac526a0a6a94c6909e87df42e8e1b",
@@ -124,13 +99,38 @@ def unplaced_package_present(mw):
 
 
 def checked_package(package, *, in_game=False):
+    if in_game and not unplaced_package_present(package):
+        raise ValueError("導入先に未配置の変換済みパックが見つかりません。")
+    manifest = json.loads(under(package, "package.json").read_bytes())
+    if not in_game:
+        actual_names = set()
+        for directory, subdirectories, files in os.walk(package):
+            parent = Path(directory)
+            for name in subdirectories:
+                path = parent / name
+                if path.is_symlink() or path.is_junction():
+                    raise ValueError(f"Reparse point in generated package: {path.name}")
+            actual_names.update((parent / name).relative_to(package).as_posix() for name in files)
+        if actual_names != {row["path"] for row in manifest["files"]} | {"package.json"}:
+            raise ValueError("Generated package contains an undeclared or missing file.")
+    return check_generated_resources(package, manifest, lambda name: under(package, name))
+
+
+def runtime_for_components(components):
+    from build_world import RUNTIME_ASI
+
+    if UNITED in components:
+        runtime = RUNTIME_ASI.parent / "rc7/united" / ASI
+        if runtime.is_file():
+            return runtime
+    return RUNTIME_ASI
+
+
+def check_generated_resources(package, manifest, file_path):
     from build_world import (AMBIENT_TEXTURES, MW_PROP_TEXTURES, MW_UTILITY_TEXTURES, PACKAGE_FILES,
                              RUNTIME_ASI, STOCK_BARRIER_BANKS, Reader)
     from pursuit import PROP_PAYLOAD, PROP_TEXTURES, PURSUIT_FEATURE, PURSUIT_FILES, SEQUENCE_PAYLOAD, VAULT_NAMES
 
-    if in_game and not unplaced_package_present(package):
-        raise ValueError("導入先に未配置の変換済みパックが見つかりません。")
-    manifest = json.loads(under(package, "package.json").read_bytes())
     if (manifest.get("schema") != 1 or manifest.get("packageId") != CONTROL
             or manifest.get("quality") not in CATALOG["qualities"]
             or not re.fullmatch("[0-9a-f]{64}", manifest.get("buildId", ""))):
@@ -146,36 +146,25 @@ def checked_package(package, *, in_game=False):
         allowed.add(AMBIENT_TEXTURES)
     if names.intersection(PURSUIT_FILES):
         allowed.update(PURSUIT_FILES)
+    if "components" in manifest:
+        allowed.update(names_for(manifest["components"]))
+    if "atmosphere" in manifest:
+        allowed.update(atmosphere_runtime.package_paths(manifest["atmosphere"]).values())
+    rc7 = manifest.get("rc7Profile")
+    if rc7 is not None:
+        from rc7_current import validate_export
+        expected = validate_export(rc7, manifest)
+        allowed.update(name for name in expected if name.startswith(("Shoreline/", "Runtime/")))
     if len(rows) != len(allowed) or names != allowed:
         raise ValueError("Unexpected generated package file list.")
-    optional = manifest.get("optionalFiles", [])
-    optional_names = {row["path"] for row in optional}
-    allowed_optional = {name.removeprefix(CONTROL + "/") for name in component_paths()
-                        if name.startswith(CONTROL + "/Optional/")}
-    if len(optional) != len(optional_names) or not optional_names <= allowed_optional:
-        raise ValueError("Invalid optional component manifest.")
-    for row in optional:
-        path = under(package, row["path"])
-        if path.stat().st_size != row["bytes"] or sha(path) != row["sha256"]:
-            raise ValueError(f"Optional component fingerprint differs: {row['path']}")
-    # An explicitly selected game folder also contains MW's own files.
-    # Only the exact manifest allowlist is read from that folder.
-    if not in_game:
-        actual_names = set()
-        for directory, subdirectories, files in os.walk(package):
-            parent = Path(directory)
-            for name in subdirectories:
-                path = parent / name
-                if path.is_symlink() or path.is_junction():
-                    raise ValueError(f"Reparse point in generated package: {path.name}")
-            actual_names.update((parent / name).relative_to(package).as_posix() for name in files)
-        if actual_names != names | optional_names | {"package.json"}:
-            raise ValueError("Generated package contains an undeclared or missing file.")
     for row in rows:
-        path = under(package, row["path"])
+        path = file_path(row["path"])
         if path.stat().st_size != row["bytes"] or sha(path) != row["sha256"]:
             raise ValueError(f"Generated file fingerprint differs: {row['path']}")
-    if sha(under(package, ASI)) not in {sha(RUNTIME_ASI), *UPGRADEABLE_PREVIEWS}:
+    if "atmosphere" in manifest:
+        atmosphere_runtime.verify_package(manifest, file_path)
+    runtime = runtime_for_components(manifest.get("components", {}))
+    if rc7 is None and sha(under(package, ASI)) not in {sha(runtime), *UPGRADEABLE_PREVIEWS}:
         raise ValueError("Generated package uses a different runtime from this converter.")
     reader = Reader(package / "World")
     try:
@@ -192,11 +181,12 @@ def checked_package(package, *, in_game=False):
                 matches = reader.read(63, "native-core/" + name) == resource.read_bytes()
             if not matches:
                 raise ValueError(f"Generated native resource differs from its world: {name}")
-        manifest["targetCore"] = (
+        world_target = (
             target_core(json.loads(reader.read(61, "native/mw-target-core")))
             if reader.contains(61, "native/mw-target-core") else RULES["mwInputs"])
-        manifest["streamSha256"] = (stream_digest(json.loads(reader.read(61, "native/mw-reference-stream")))
-                                    if reader.contains(61, "native/mw-reference-stream") else RULES["mwInputs"][STREAM])
+        if rc7 is not None and manifest["targetCore"] != world_target:
+            raise ValueError("The RC7 target core fingerprints differ from the packed world.")
+        manifest["targetCore"] = world_target
         if reader.read(61, "native/original-map-textures") != under(package, "Native/original-map-textures.bin").read_bytes():
             raise ValueError("Generated radar resource differs from its world.")
         if (not reader.read(61, "native/mw-tolls").startswith(b"W2TOLL1\0")
@@ -249,8 +239,14 @@ def checked_package(package, *, in_game=False):
             for name in VAULT_NAMES:
                 if reader.read(62, "native-vault/" + name) != under(package, f"Vault/{name}").read_bytes():
                     raise ValueError(f"Pursuit vault differs from its world: {name}")
+            if reader.contains(61, "native/pursuit-vault-exports"):
+                from pursuit_exports import validate_exports
+                validate_exports(reader.read(61, "native/pursuit-vault-exports"),
+                                 under(package, "Vault/attributes.bin").read_bytes())
     finally:
         reader.close()
+    if "components" in manifest:
+        verify_component_worlds(package, manifest["components"], manifest["buildId"])
     return manifest
 
 
@@ -311,10 +307,10 @@ def recover(mw, *, sunset=False):
         return False
     require_game_closed()
     rows = json.loads(journal.read_bytes())
-    if not isinstance(rows, list) or not 0 < len(rows) <= len(allowed) + (0 if sunset else 256):
+    if not isinstance(rows, list) or not 0 < len(rows) <= len(allowed):
         raise ValueError("Invalid installation journal.")
     names = [row["path"] for row in rows]
-    if len(names) != len(set(names)) or any(name not in allowed and (sunset or not allowed_component(name)) for name in names):
+    if len(names) != len(set(names)) or any(name not in allowed for name in names):
         raise ValueError("Invalid installation journal paths.")
     for row in rows:
         name = row["path"]
@@ -341,7 +337,7 @@ def recover(mw, *, sunset=False):
 
 def commit_changes(mw, changes, *, sunset=False, before_commit=lambda _: None):
     journal_name, rollback, allowed = transaction_paths(sunset)
-    if any(name not in allowed and (sunset or not allowed_component(name)) for name in changes):
+    if any(name not in allowed for name in changes):
         raise ValueError("Unexpected installation paths.")
     rows = []
     for name, content in changes.items():
@@ -494,8 +490,11 @@ def copy_generation(mw, package, manifest):
     generation = f"{CONTROL}/generations/{manifest['buildId']}"
     root = under(mw, generation)
     pending = []
+    atmosphere = (set(atmosphere_runtime.package_paths(manifest["atmosphere"]).values())
+                  if "atmosphere" in manifest else set())
     for row in manifest["files"]:
-        if row["path"] == ASI:
+        if (row["path"] == ASI or row["path"] in atmosphere
+                or (manifest.get("rc7Profile") and row["path"].startswith(("Runtime/", "Shoreline/")))):
             continue
         path = under(mw, generation + "/" + row["path"])
         if sha(path) != row["sha256"]:
@@ -519,9 +518,37 @@ def installed_world(mw):
         raise ValueError("Unrecognized installation state.")
     if "targetCore" in state:
         target_core(state["targetCore"])
-    if "streamSha256" in state:
-        stream_digest(state["streamSha256"])
+    if "components" in state:
+        names_for(state["components"])
+        if not all(re.fullmatch("[0-9a-f]{64}", str(value)) for value in state["components"].values()):
+            raise ValueError("Unrecognized installed world component fingerprints.")
+    record = under(mw, INSTALLER_STATE)
+    if record.is_file():
+        extras = json.loads(record.read_bytes())
+        if (not isinstance(extras, dict) or extras.get("schema") != 1 or extras.get("generation") != state["generation"]
+                or not set(extras) <= INSTALLER_FIELDS | {"schema", "generation"}
+                or any(state[name] != extras[name] for name in INSTALLER_FIELDS & state.keys() & extras.keys())):
+            raise ValueError("Unrecognized converter installer state.")
+        state.update({name: extras[name] for name in INSTALLER_FIELDS & extras.keys()})
     return state
+
+
+def generation_core(root, state, name):
+    generation = f"{CONTROL}/generations/{state['generation']}/"
+    if name == CORE[0] and state.get("components"):
+        owner = CITY if CITY in state["components"] else UNITED
+        return under(root, generation + f"{COMPONENT}/{owner}/L2RA.BUN")
+    return under(root, generation + "Core/" + name)
+
+
+def rc7_sidecars(edition):
+    from rc7_current import ATMOSPHERE, profiles
+    profile = profiles()[edition]
+    if set(profile["shoreline"]) != set(SHORELINE_FILES):
+        raise ValueError("Unexpected RC7 shoreline inventory.")
+    return {ATMOSPHERE_ASI: (ATMOSPHERE, profile["atmosphere"]["sha256"]),
+            **{f"{CONTROL}/Shoreline/{name}": (f"Shoreline/{name}", row["sha256"])
+               for name, row in profile["shoreline"].items()}}
 
 
 def uninstall(mw):
@@ -534,49 +561,49 @@ def uninstall(mw):
             return False
         changes = {}
         baseline = state.get("targetCore", RULES["mwInputs"])
-        installed_stream = state.get("streamSha256", RULES["mwInputs"][STREAM])
-        stream_swapped = baseline[STREAM] != installed_stream
+        stream_swapped = baseline[STREAM] != RULES["mwInputs"][STREAM]
         for name in (*CORE, *((STREAM,) if stream_swapped else ())):
             original = under(mw, f"{CONTROL}/originals/{name}")
             original_sha = baseline[name]
             if sha(original) != original_sha:
                 raise ValueError(f"復元用の原本が見つからないか、内容が異なります。{name}")
             current = under(mw, name)
-            generation = under(mw, f"{CONTROL}/generations/{state['generation']}/Core/{name}")
-            installed_sha = installed_stream if name == STREAM else sha(generation)
-            component_record = under(mw, COMPONENT_STATE)
-            if component_record.is_file():
-                installed_sha = json.loads(component_record.read_bytes()).get("files", {}).get(name, installed_sha)
+            generation = generation_core(mw, state, name)
+            installed_sha = RULES["mwInputs"][STREAM] if name == STREAM else sha(generation)
             current_sha = sha(current)
             if current_sha != original_sha and (installed_sha is None or current_sha != installed_sha):
                 raise ValueError(f"配置後にファイルが変更されたため、復元を中止しました。{name}")
             changes[name] = original
-        runtime = under(mw, ASI)
+        runtime_slot = state.get("runtimeSlot", ASI)
+        if runtime_slot not in {ASI, SCRIPT_ASI}:
+            raise ValueError("Unexpected converter runtime location.")
+        runtime = under(mw, runtime_slot)
         if sha(runtime) not in (None, state["runtimeSha256"]) or (runtime.exists() and not runtime.is_file()):
             raise ValueError(f"配置後にファイルが変更されたため、復元を中止しました。{ASI}")
         rollback_sha = state.get("rollbackSha256")
         if rollback_sha and sha(under(mw, ROLLBACK_EXE)) == rollback_sha:
             changes[ROLLBACK_RECEIPT] = json_bytes({"rollbackSha256": rollback_sha, "language": state.get("language")})
-        component_record = under(mw, COMPONENT_STATE)
-        if component_record.is_file():
-            components = json.loads(component_record.read_bytes())
-            for name, expected in components["files"].items():
-                if sha(under(mw, name)) != expected:
-                    raise ValueError(f"Component file changed after installation: {name}")
-                if name in changes:
-                    continue
-                original = components["originals"][name]
-                backup = under(mw, f"{CONTROL}/component-originals/{name}")
-                if original is not None and sha(backup) != original:
-                    raise ValueError(f"Component backup differs: {name}")
-                changes[name] = backup if original is not None else None
-            changes[COMPONENT_STATE] = None
-        changes.update({ASI: None, MANIFEST: None})
+        if edition := state.get("rc7Profile"):
+            sidecars = rc7_sidecars(edition)
+            owned = state.get("rc7OwnedFiles", [])
+            if not isinstance(owned, list) or any(name not in sidecars for name in owned):
+                raise ValueError("Unexpected RC7 sidecar ownership.")
+            for name in owned:
+                if sha(under(mw, name)) not in {None, sidecars[name][1]}:
+                    raise ValueError(f"RC7 sidecar changed after installation: {name}")
+                changes[name] = None
+        for name, expected in atmosphere_runtime.ownership(state).items():
+            current = sha(under(mw, name))
+            if current == expected:
+                changes[name] = None
+            elif current is not None and Path(name).name == atmosphere_runtime.ASI:
+                raise ValueError(f"W2CMWAtmosphereの配置後にファイルが変更されました: {name}")
+        changes.update({runtime_slot: None, INSTALLER_STATE: None, MANIFEST: None})
         commit_changes(mw, changes)
         return True
 
 
-def install(package, mw, *, language=None, mw_reference=None, addon=False, lbx64=False, vcache=False):
+def install(package, mw, *, language=None, mw_reference=None, atmosphere=None):
     from build_world import RUNTIME_ASI, Reader, mw_inputs
     from pursuit import PROP_TEXTURES
 
@@ -586,23 +613,33 @@ def install(package, mw, *, language=None, mw_reference=None, addon=False, lbx64
     in_game = package == mw
     package_info = checked_package(package, in_game=in_game)
     base_core = package_info["targetCore"]
-    installed_stream = package_info["streamSha256"]
+    stream_swapped = base_core[STREAM] != RULES["mwInputs"][STREAM]
     stream_source = None
     baseline = None
+    additive = None
     if any(row["path"] == PROP_TEXTURES for row in package_info["files"]):
         reader = Reader(package / "World")
         try:
-            baseline = json.loads(reader.read(61, "native/pursuit-vault-base"))
+            if reader.contains(61, "native/pursuit-vault-exports"):
+                from pursuit_exports import validate_exports, verify_receiving_bank
+                merged = reader.read(62, "native-vault/attributes.bin")
+                additive = merged, *validate_exports(reader.read(61, "native/pursuit-vault-exports"), merged)
+            else:
+                baseline = json.loads(reader.read(61, "native/pursuit-vault-base"))
         finally:
             reader.close()
 
     def verify_vault():
+        if additive:
+            verify_receiving_bank(under(mw, "GLOBAL/attributes.bin").read_bytes(), *additive)
         for name, expected in (baseline or {}).items():
             if sha(under(mw, "GLOBAL/" + name)) != expected:
                 raise ValueError(f"導入先の属性データが変換時と異なります。再変換してください: GLOBAL/{name}")
 
     package_runtime_sha = next(row["sha256"] for row in package_info["files"] if row["path"] == ASI)
-    runtime_sha = sha(RUNTIME_ASI)
+    edition = package_info.get("rc7Profile")
+    source_runtime = under(package, ASI) if edition else runtime_for_components(package_info.get("components", {}))
+    runtime_sha = sha(source_runtime)
     if runtime_sha is None:
         raise ValueError("The converter runtime is missing.")
     require_game_closed()
@@ -612,61 +649,81 @@ def install(package, mw, *, language=None, mw_reference=None, addon=False, lbx64
         deployment = list(runtime_rows(mw, Path(os.environ.get("WINDIR", r"C:\Windows")), target=target))
         blocking = [f"{row['name']}: {row['detail']} {row.get('url', '')}".strip()
                     for row in deployment if row["status"] in {"stop", "action"}]
-        if blocking or under(mw, f"scripts/{ASI}").exists():
+        previous = installed_world(mw)
+        use_scripts = bool(edition and previous and not under(mw, ASI).exists()
+                           and sha(under(mw, SCRIPT_ASI)) == previous["runtimeSha256"])
+        runtime_slot = SCRIPT_ASI if use_scripts else ASI
+        if blocking or (not use_scripts and under(mw, SCRIPT_ASI).exists()):
             raise ValueError("\n".join(blocking) or f"Competing scripts/{ASI} detected.")
         for row in deployment:
             if row["status"] == "warning":
                 print(f"{row['name']}: {row['detail']}", file=sys.stderr)
 
-        existing_asi = under(mw, ASI)
-        previous = installed_world(mw)
+        existing_asi = under(mw, runtime_slot)
         if in_game and (previous is not None or sha(existing_asi) != package_runtime_sha):
             raise ValueError("コピー済みパックの配置状態が変わりました。導入先を再検査してください。")
         previous_runtime = previous.get("runtimeSha256") if previous else None
         if (previous is None and existing_asi.exists() and not in_game) or (previous and
                 sha(existing_asi) != previous_runtime):
             raise ValueError("Unexpected runtime ASI in target. Use its matching converter to recover it.")
+        if (previous and previous["generation"] == package_info["buildId"]
+                and previous.get("components") != package_info.get("components")):
+            raise ValueError("A different component layout needs a new base generation.")
+        if previous and previous.get("rc7Profile") and previous["rc7Profile"] != edition:
+            raise ValueError("Restore the previous RC7 configuration before changing its edition.")
+        extra = {}
+        atmosphere_owned = atmosphere_runtime.ownership(previous)
+        owned = set((previous or {}).get("rc7OwnedFiles", ()))
+        if edition:
+            sidecars = rc7_sidecars(edition)
+            if not owned <= sidecars.keys():
+                raise ValueError("Unexpected RC7 sidecar ownership.")
+            for name, (relative, checksum) in sidecars.items():
+                existing = sha(under(mw, name))
+                if existing == checksum:
+                    continue
+                if existing is not None:
+                    raise ValueError(f"Existing RC7 sidecar differs: {name}")
+                extra[name] = under(package, relative)
+                owned.add(name)
+        if "atmosphere" in package_info:
+            enabled = package_info["atmosphere"] if atmosphere is None else atmosphere
+            sunset_ready = any(row["name"] == "SunSet" and row["status"] == "ok" for row in deployment)
+            placements, atmosphere_owned = atmosphere_runtime.installation_plan(
+                package, package_info, enabled, sunset_ready, previous, lambda name: under(mw, name), sha)
+            extra.update(placements)
+        elif atmosphere:
+            raise ValueError("この変換済みパックにはW2CMWAtmosphereが含まれていません。")
         stream_path = under(mw, STREAM)
         if previous is not None and previous.get("targetCore", RULES["mwInputs"]) != base_core:
             raise ValueError("導入前のMW資源が変換時と異なります。再変換してください。")
-        previous_stream = previous.get("streamSha256", RULES["mwInputs"][STREAM]) if previous else base_core[STREAM]
-        if sha(stream_path) != previous_stream:
+        if sha(stream_path) != (base_core[STREAM] if previous is None else RULES["mwInputs"][STREAM]):
             raise ValueError(f"Target MW resource has changed: {STREAM}")
-        if installed_stream != previous_stream:
+        if stream_swapped and previous is None:
             stream_source = mw_inputs(mw, mw_reference)[STREAM]
-            if sha(stream_source) != installed_stream:
-                raise ValueError(f"Select the same MW reference used for conversion: {STREAM}")
-        stream_swapped = installed_stream != base_core[STREAM] or previous_stream != base_core[STREAM]
         protected_core = (*CORE, *((STREAM,) if stream_swapped else ()))
-        from install_components import component_state
-        previous_components = component_state(mw)
         verify_vault()
         for name in protected_core:
             path = under(mw, name)
             expected = base_core[name]
             if previous is not None:
-                current = under(mw, f"{CONTROL}/generations/{previous['generation']}/Core/{name}")
-                expected = previous_stream if name == STREAM else sha(current)
-                expected = previous_components.get("files", {}).get(name, expected)
+                current = generation_core(mw, previous, name)
+                expected = RULES["mwInputs"][STREAM] if name == STREAM else sha(current)
             if expected is None or sha(path) != expected:
                 raise ValueError(f"Target MW resource has changed: {name}")
             backup = under(mw, f"{CONTROL}/originals/{name}")
-            backup_required = backup.exists() or (previous is not None
-                                                   and (name in CORE or previous_stream != base_core[STREAM]))
-            if backup_required and sha(backup) != base_core[name]:
-                raise ValueError(f"Original MW backup fingerprint differs: {name}")
+            if previous is not None or backup.exists():
+                if sha(backup) != base_core[name]:
+                    raise ValueError(f"Original MW backup fingerprint differs: {name}")
         new_generation_bytes = sum(row["bytes"] for row in package_info["files"])
         stage_budget = 64 * 1024**2 + 3 * sum(under(mw, name).stat().st_size for name in protected_core)
-        if package_info.get("optionalFiles") or vcache:
-            from install_components import space_budget
-            stage_budget += space_budget(package, mw, lbx64=lbx64, vcache=vcache)
         generation_index = under(mw, f"{CONTROL}/generations/{package_info['buildId']}/World/L5RA.w2i")
         if shutil.disk_usage(mw).free < MIN_FREE_BYTES + stage_budget + (0 if generation_index.exists() else new_generation_bytes):
             raise ValueError("Insufficient space for the generated world and rollback while retaining 50 GiB free.")
         for name in protected_core:
             path = under(mw, name)
             original = under(mw, f"{CONTROL}/originals/{name}")
-            if not original.exists():
+            if previous is None and not original.exists():
                 replace_file(original, path, expected_sha=base_core[name])
 
         staged = copy_generation(mw, package, package_info)
@@ -676,16 +733,22 @@ def install(package, mw, *, language=None, mw_reference=None, addon=False, lbx64
             "runtimeSha256": runtime_sha,
             "targetCore": base_core,
         }
-        if installed_stream != RULES["mwInputs"][STREAM]:
-            installation["streamSha256"] = installed_stream
         if language is not None:
             installation["language"] = language
-        changes = {name: staged / "Core" / name for name in CORE}
+        if edition:
+            installation.update(rc7Profile=edition, rc7OwnedFiles=sorted(owned), runtimeSlot=runtime_slot)
+        if atmosphere_owned:
+            installation["atmosphereOwned"] = atmosphere_owned
+        if "components" in package_info:
+            verify_component_worlds(staged, package_info["components"], package_info["buildId"])
+            installation["components"] = package_info["components"]
+        changes = {name: generation_core(mw, installation, name) for name in CORE}
         if stream_source is not None:
             changes[STREAM] = stream_source
         if not under(mw, SETTINGS).exists():
             changes[SETTINGS] = DEFAULT_INI
-        changes[ASI] = RUNTIME_ASI
+        changes[runtime_slot] = source_runtime
+        changes.update(extra)
         if ROLLBACK_SOURCE.is_file():
             rollback_sha = sha(under(mw, ROLLBACK_EXE))
             receipt = under(mw, ROLLBACK_RECEIPT)
@@ -700,22 +763,20 @@ def install(package, mw, *, language=None, mw_reference=None, addon=False, lbx64
             changes[ROLLBACK_RECEIPT] = None
         elif getattr(sys, "frozen", False):
             raise ValueError("The rollback executable is missing from the converter.")
-        changes[MANIFEST] = json_bytes(installation)
-        from install_components import plan_components
-        component_changes, components = plan_components(package, mw, addon=addon, lbx64=lbx64, vcache=vcache)
-        changes.update(component_changes)
-        # The accepted ASI deliberately rejects unknown installation fields.
-        # Optional component metadata lives in components.json instead.
+        # The native loader validates its manifest against an exact schema.
+        metadata = {name: installation[name] for name in INSTALLER_FIELDS if name in installation}
+        changes[INSTALLER_STATE] = json_bytes({"schema": 1, "generation": installation["generation"], **metadata}) if metadata else None
+        changes[MANIFEST] = json_bytes({name: value for name, value in installation.items() if name not in INSTALLER_FIELDS})
         def verify_runtime(name):
             if name == MANIFEST:
                 if sha(existing_asi) != runtime_sha:
                     raise ValueError("Runtime ASI changed during placement.")
-                if sha(stream_path) != installed_stream:
+                if sha(stream_path) != RULES["mwInputs"][STREAM]:
                     raise ValueError("MW stream fingerprint changed during placement.")
                 verify_vault()
 
         commit_changes(mw, changes, before_commit=verify_runtime)
-        return {**installation, "components": components, "converterVersion": "RC6"}
+        return installation
 
 
 def main():
@@ -729,9 +790,6 @@ def main():
     parser.add_argument("--sunset")
     parser.add_argument("--texwizard")
     parser.add_argument("--reduce-existing-glare", action="store_true")
-    parser.add_argument("--addon", action="store_true")
-    parser.add_argument("--lbx64", action="store_true")
-    parser.add_argument("--vcache", action="store_true")
     args = parser.parse_args()
     try:
         mw = checked_folder(args.mw)
@@ -744,8 +802,7 @@ def main():
             texwizard = Path(args.texwizard).resolve(strict=True) if args.texwizard else None
             print(json.dumps(install_sunset(mw, sunset, texwizard, reduce_existing_glare=args.reduce_existing_glare)))
         else:
-            print(json.dumps(install(checked_folder(args.package), mw, mw_reference=checked_folder(args.mw_reference),
-                                     addon=args.addon, lbx64=args.lbx64, vcache=args.vcache)))
+            print(json.dumps(install(checked_folder(args.package), mw, mw_reference=checked_folder(args.mw_reference))))
     except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(2, f"{error}\n")
 

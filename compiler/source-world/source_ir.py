@@ -69,12 +69,12 @@ def model(data):
     morph_ids=c.values('<'+str(morphs)+'I') if morphs else ();c.end()
     return dict(hash=h,bounds=np.frombuffer(head[40:64],dtype='<f4'),pivot=np.frombuffer(head[64:128],dtype='<f4').reshape(4,4),vertices=vertices,materials=materials,markers=marker_data,morphs=morph_ids)
 
-def scene(data):
+def scene(data, *, info_index_offset=84):
     if len(data)<32 or bytes(data[:8])!=b'W2SSCNE1' or struct.unpack_from('<II',data,8)!=(1,32):raise ValueError('Scene IR header')
     section,infos,instances,reserved=struct.unpack_from('<4I',data,16)
     if reserved or infos>100000 or instances>1000000 or len(data)!=32+infos*72+instances*96:raise ValueError('Scene IR exact dimensions')
     raw_infos=data[32:32+infos*72];raw_instances=data[32+infos*72:]
-    ix=np.frombuffer(raw_instances,dtype=np.dtype({'names':['index'],'formats':['<i2'],'offsets':[84],'itemsize':96}))['index']
+    ix=np.frombuffer(raw_instances,dtype=np.dtype({'names':['index'],'formats':['<i2'],'offsets':[info_index_offset],'itemsize':96}))['index']
     if len(ix) and (int(ix.min())<0 or int(ix.max())>=infos):raise ValueError('Scene info reference')
     return dict(section=section,infos=raw_infos,instances=raw_instances,infoCount=infos,instanceCount=instances)
 

@@ -5,5 +5,5 @@
   <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   <UseSharedCompilation>false</UseSharedCompilation>
  </PropertyGroup>
- <ItemGroup><Compile Include="Program.cs"/><Compile Include="SourceExport.cs"/><Compile Include="../target-mw/Program.cs" Link="TargetImport.cs"/><ProjectReference Include="vendor/Common/Common.csproj"/></ItemGroup>
+ <ItemGroup><Compile Include="Program.cs"/><Compile Include="SourceExport.cs"/><Compile Include="UndercoverExport.cs"/><Compile Include="WorldUnitedExport.cs"/><Compile Include="../target-mw/Program.cs" Link="TargetImport.cs"/><ProjectReference Include="vendor/Common/Common.csproj"/></ItemGroup>
 </Project>

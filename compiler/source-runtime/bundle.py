@@ -3,9 +3,11 @@
 This is a new contract. Accepted V1/V2 pack files and their compiler are not
 modified. Large world-data files are never read or decompressed as one object.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
-import hashlib,json,os,struct,zlib
+import hashlib,json,os,struct,sys,zlib
 from pathlib import Path
+from typing import BinaryIO
 
 HEADER=256
 ASSET_STRIDE=128
@@ -24,6 +26,14 @@ MAGIC={1:b'W2SRCI1\0',2:b'W2SRCD1\0',3:b'W2SRCM1\0'}
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode('utf-8')
 def sha(data):return hashlib.sha256(data).digest()
 def crc(data):return zlib.crc32(data)&0xffffffff
+def compiler_source_digest(path):
+    if getattr(sys, "frozen", False):
+        identities = json.loads(Path(__file__).with_name("compiler-identity.json").read_bytes())
+        return identities[path.name].lower()
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 def asset_id(source_id,kind,key):
     if len(source_id)!=32 or not 0<kind<2**32 or not key or len(key.encode('utf-8'))>4096:raise ValueError('Asset identity')
     return sha(b'W2CMW.SourceAsset.r1\0'+source_id+struct.pack('<I',kind)+key.encode('utf-8'))
@@ -34,14 +44,33 @@ class Slice:
     offset:int
     length:int
     expected_sha256:str|None=None
+    stream:BinaryIO|None=None
+    extent:int|None=None
+
     def pieces(self):
-        if self.path.is_symlink() or self.path.is_junction() or self.offset<0 or self.length<0 or self.length>ASSET_LIMIT or self.offset+self.length>self.path.stat().st_size:raise ValueError('Source payload range/link')
-        with self.path.open('rb') as f:
-            f.seek(self.offset);left=self.length
-            while left:
-                b=f.read(min(left,BLOCK_LIMIT))
-                if not b:raise ValueError('Source payload truncated')
-                left-=len(b);yield b
+        if self.stream is None:
+            with source_slices(self.path) as take:
+                yield from take(self.offset, self.length, self.expected_sha256).pieces()
+            return
+        if self.offset < 0 or not 0 <= self.length <= ASSET_LIMIT or self.offset + self.length > self.extent:
+            raise ValueError("Source payload range/link")
+        self.stream.seek(self.offset)
+        remaining = self.length
+        while remaining:
+            block = self.stream.read(min(remaining, BLOCK_LIMIT))
+            if not block:
+                raise ValueError("Source payload truncated")
+            remaining -= len(block)
+            yield block
+
+
+@contextmanager
+def source_slices(path):
+    if path.is_symlink() or path.is_junction():
+        raise ValueError("Source payload range/link")
+    with path.open("rb") as stream:
+        extent = os.fstat(stream.fileno()).st_size
+        yield lambda offset, length, expected=None: Slice(path, offset, length, expected, stream, extent)
 
 def envelope(role,file_bytes,build,source,compiler,*,assets=0,blocks=0,asset_at=0,block_at=0,meta_at=0,meta_bytes=0,dep_at=0,deps=0,payload_hash=bytes(32),payload_crc=0):
     b=bytearray(HEADER);b[:8]=MAGIC[role]
@@ -151,6 +180,7 @@ class Reader:
             self.headers[role]=h
         h=self.headers[1];self.build=h[96:128];self.source=h[128:160]
         if any(v[96:192]!=h[96:192] for v in self.headers.values()):raise ValueError('Mixed generation')
+        file_sizes={role:struct.unpack_from('<Q', header, 32)[0] for role,header in self.headers.items()}
         asset_at,ac,bc,block_at,meta_at,meta_bytes,dep_at,dc,ds=struct.unpack_from('<QIIQQQQII',h,40)
         if ac>MAX_ASSETS or bc>MAX_BLOCKS or ds!=DEP_STRIDE or asset_at!=256 or block_at!=asset_at+ac*128 or meta_at!=block_at+bc*64 or dep_at!=meta_at+meta_bytes or dep_at+dc*40!=struct.unpack_from('<Q',h,32)[0] or dep_at+dc*40-256>INDEX_LIMIT:raise ValueError('Index dimensions')
         payload=self.files[1].read(INDEX_LIMIT+1)
@@ -158,7 +188,7 @@ class Reader:
         self.index=h+payload;self.blocks=[];ranges={2:[],3:[]};owned_blocks=set();meta_ranges=[];dep_ranges=[]
         for i in range(bc):
             row=struct.unpack_from('<QIIHHIII32s',self.index,block_at+64*i);offset,stored,decoded,codec,role,reserved,pc,uc,digest=row
-            if role not in (2,3) or codec!=0 or reserved or not 0<decoded<=BLOCK_LIMIT or stored!=decoded or offset<256 or offset%64 or offset+stored>len_size(self.files[role]):raise ValueError('Block bounds/codec')
+            if role not in (2,3) or codec!=0 or reserved or not 0<decoded<=BLOCK_LIMIT or stored!=decoded or offset<256 or offset%64 or offset+stored>file_sizes[role]:raise ValueError('Block bounds/codec')
             self.blocks.append(row);ranges[role].append((offset,offset+stored))
         previous=b''
         for i in range(ac):
@@ -187,8 +217,9 @@ class Reader:
             end=256
             for lo,hi in sorted(spans):
                 if lo<end or lo-end>63:raise ValueError('Data overlap/unowned gap')
-                self.files[role].seek(end)
-                if self.files[role].read(lo-end)!=bytes(lo-end):raise ValueError('Data padding')
+                if lo!=end:
+                    self.files[role].seek(end)
+                    if self.files[role].read(lo-end)!=bytes(lo-end):raise ValueError('Data padding')
                 end=hi
             if end!=len_size(self.files[role]):raise ValueError('Unowned data extent')
         colors={}

@@ -133,8 +133,37 @@ def decorative_bounds(raw):
     return bool(np.isfinite(size).all() and (size >= 0).all() and (size <= 3.5).all())
 
 
+def terrain_face_signature(material, triangle):
+    """Identify a source face by material and position, independent of draw order."""
+    points = sorted(tuple(0.0 if coordinate == 0 else float(coordinate) for coordinate in vertex)
+                    for vertex in triangle)
+    payload = struct.pack('<I9f', material, *(coordinate for point in points for coordinate in point))
+    return hashlib.sha256(payload).hexdigest()
+
+
+def remove_terrain_faces(section, pieces, selectors):
+    """Remove exactly the recorded faces, rejecting ambiguous source matches."""
+    matched = Counter()
+    filtered = []
+    for material, vertices, indices in pieces:
+        triangles = indices.reshape(-1, 3)
+        positions = vertices[:, :3].view('<f4')
+        keep = np.ones(len(triangles), dtype=bool)
+        for index, points in enumerate(positions[triangles]):
+            signature = terrain_face_signature(material, points)
+            if signature in selectors:
+                matched[signature] += 1
+                keep[index] = False
+        retained = triangles[keep].ravel()
+        if retained.size:
+            filtered.append((material, vertices, retained))
+    if matched != Counter(selectors):
+        raise ValueError(f'Terrain repair source faces differ in section {section}')
+    return filtered
+
+
 def compile_terrain(source,gpu_root,master_path,environment,output,repacker, *, public_decorations=False, source_quality=None,
-                    native_prop_placements=()):
+                    native_prop_placements=(), face_repairs=None):
     summary=Path(source)/'import-summary.json'
     quality=source_quality or (str(json.loads(summary.read_bytes()).get('sourceVariant','X360')).upper() if summary.is_file() else 'X360')
     output=Path(output);output.mkdir(parents=True,exist_ok=True);pages=output/'pages';pages.mkdir(exist_ok=True);cpu=output/'current.cpu'
@@ -156,6 +185,12 @@ def compile_terrain(source,gpu_root,master_path,environment,output,repacker, *, 
         for r in accepted:
             p=pages/(str(r['sourceSection'])+'.page')
             if hashlib.sha256(p.read_bytes()).hexdigest()!=r['sha256']:raise ValueError('Retained terrain page changed')
+    face_repairs = face_repairs or {}
+    if {str(section) for section in face_repairs} - scenes.entries.keys():
+        raise ValueError('Terrain repair source section is missing')
+    for row in accepted:
+        if row.get('terrainRepair') != face_repairs.get(row['sourceSection'], {}).get('identity'):
+            raise ValueError('Retained terrain page has a different repair revision')
     done={r['sourceSection'] for r in accepted}
     with index_path.open('a',encoding='utf-8') as index:
         for sidstr,row in sorted(scenes.entries.items(),key=lambda x:int(x[0])):
@@ -203,7 +238,14 @@ def compile_terrain(source,gpu_root,master_path,environment,output,repacker, *, 
             if public_decorations and next(records,None) is not None:
                 raise ValueError(f'Unjoined original prop spawner section: {sid}')
             if sid in done:continue
+            repair = face_repairs.get(sid)
+            if repair is not None:
+                pieces = remove_terrain_faces(sid, pieces, repair['faces'])
             meta=write_cpu(cpu,sid,pieces,states,lights)
+            if repair is not None:
+                if meta is None:
+                    raise ValueError(f'Terrain repair would remove the entire section {sid}')
+                meta['terrainRepair'] = repair['identity']
             if meta is None:stats['emptySections']+=1;continue
             if cpu.stat().st_size>64*1024**2:raise ValueError(f'Section requires bounded subdivision: {sid}')
             dest=pages/(sidstr+'.page');p=subprocess.run([str(repacker),str(cpu),str(output/'materials.bank'),str(dest),'--lz4'],capture_output=True,text=True,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
