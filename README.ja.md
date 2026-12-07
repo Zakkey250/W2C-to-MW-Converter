@@ -15,6 +15,8 @@ CarbonとUndercoverの変換済み資源は `Resources` の個別パックに収
 
 [クレジットと配布条件](public-converter/CREDITS.md)
 
+[日本語パッチノート](CHANGELOG-0.1.0-BETA-JA.md) · [English patch notes](CHANGELOG-0.1.0-BETA-EN.md)
+
 ## English
 
 W2CtoMW converts a local copy of W2C 2.0.0 for Need for Speed Most Wanted (2005). Extract the ZIP, run `W2C-to-MW-Converter.exe`, and select your W2C originals and Most Wanted installation. A modified target such as Redux may also require an unmodified Most Wanted reference. Select compatible World United originals if you enable World United. Review the checks, generate the package outside the game directory, and then install it.
