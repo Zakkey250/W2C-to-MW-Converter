@@ -148,15 +148,54 @@ def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, 
                     face_repairs=common_scenery_repairs(quality))
 
 
+def validate_mw_reference(path, required):
+    """Check native chunk boundaries and required resources, independent of file identity."""
+    with path.open("rb") as stream:
+        size = path.stat().st_size
+        found = set()
+        position = 0
+        while position < size:
+            header = stream.read(8)
+            if len(header) != 8:
+                raise ValueError("Truncated MW chunk header")
+            tag, length = struct.unpack("<II", header)
+            if length > size - position - 8:
+                raise ValueError("MW chunk extends beyond the file")
+            if length:
+                found.add(tag)
+            position += 8 + length
+            stream.seek(position)
+        missing = required - found
+        if missing:
+            raise ValueError("Missing MW resource chunks: " + ", ".join(f"0x{tag:08X}" for tag in sorted(missing)))
+
+
 def mw_inputs(mw, reference=None):
+    required = {
+        "TRACKS/L2RA.BUN": {0x34110, 0x3B800, 0x8003B900},
+        "TRACKS/STREAML2RA.BUN": {0x80134000, 0x80034100},
+        "GLOBAL/InGameA.bun": {0xB3300000},
+    }
     result = {}
-    for name, expected in RULES["mwInputs"].items():
+    for name in RULES["mwInputs"]:
+        # Prefer retained originals when automatically finding an existing installation's reference.
         candidates = ((file_at(reference, name),) if reference else (
-            file_at(mw, name), file_at(mw, "W2CMWPublic/originals/" + name)))
-        match = next((path for path in candidates if path.is_file() and file_digest(path).lower() == expected), None)
-        if match is None:
-            raise ValueError(f"純正MWのフォルダーを参考元として指定してください: {name}")
-        result[name] = match
+            file_at(mw, "W2CMWPublic/originals/" + name), file_at(mw, name)))
+        failures = []
+        for path in candidates:
+            try:
+                validate_mw_reference(path, required[name])
+                # The unchanged converter and installer require this exact stream layout.
+                if name == STREAM and file_digest(path).lower() != RULES["mwInputs"][name]:
+                    raise ValueError("Unsupported MW stream identity: the current conversion and installation "
+                                     "require an unmodified STREAML2RA.BUN reference")
+            except (OSError, ValueError) as error:
+                failures.append(f"{path}: {error}")
+            else:
+                result[name] = path
+                break
+        if name not in result:
+            raise ValueError(f"MW reference resource could not be read: {name}\n" + "\n".join(failures))
     if reference:
         for name in ("GLOBAL/GLOBALB.BUN", "GLOBAL/InGameB.bun"):
             result[name] = file_at(reference, name)

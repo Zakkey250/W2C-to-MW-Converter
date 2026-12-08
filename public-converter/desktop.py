@@ -41,7 +41,7 @@ FEATURE_LIMITATIONS = {
     "Carbon pursuit breakers and their cameras": "Carbon固有のパースートブレーカーと専用カメラ",
 }
 RELEASE_NAME = "W2CtoMW"
-RELEASE_VERSION = "β 0.1.0"
+RELEASE_VERSION = "β 0.1.0 Hotfix 1"
 ASSETS = Path(__file__).resolve().with_name("assets")
 ART = ASSETS / "rc7"
 MAP_FILES = {"standard": "W2C map.png", "united": "World United map.png"}

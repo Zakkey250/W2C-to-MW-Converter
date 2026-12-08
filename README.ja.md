@@ -1,5 +1,9 @@
 # W2CtoMW β 0.1.0
 
+## Hotfix 1
+
+[MW参考元の入口検査の更新・適用方法・Codexへのインストール委託案内](HOTFIX-1.md#日本語)。β 0.1.0完全版のコンバーターへ上書き適用します。変換工程・ランタイムは従来どおりです。
+
 W2C 2.0.0のワールドを、Need for Speed Most Wanted（2005）向けにローカルで変換するWindows用コンバーターです。World Unitedは変換時に追加できます。
 
 1. ZIPを展開し、`W2C-to-MW-Converter.exe` を開きます。

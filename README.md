@@ -1,5 +1,7 @@
 # W2CtoMW β 0.1.0
 
+[Hotfix 1: MW reference entry validation and installation troubleshooting](HOTFIX-1.md). Apply the Windows Hotfix over the complete β 0.1.0 distribution. Conversion steps and native runtimes are unchanged. [日本語](HOTFIX-1.md#日本語)
+
 W2CtoMW converts your W2C 2.0.0 world for Need for Speed Most Wanted (2005) on Windows. World United is optional and requires compatible World United originals.
 
 - [日本語の案内 and English quick start](README.ja.md)
