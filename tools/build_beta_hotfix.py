@@ -1,17 +1,17 @@
-"""Recompile the two Hotfix 1 Python units while retaining the verified beta payloads.
+"""Recompile selected Python units while retaining the verified beta payloads.
 
 Requires CPython 3.12 and PyInstaller 6.22.3. No conversion or native build is run.
 The official PyInstaller readers and CArchive TOC serializer are used. Unchanged
 compressed entries, loader options and bootloader resources are retained.
 """
 import argparse
-import ast
 import hashlib
 import io
 import json
 import marshal
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import types
 import zlib
@@ -39,8 +39,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-exe", type=Path, required=True)
     parser.add_argument("--base-sha256", required=True)
-    parser.add_argument("--base-build-source", type=Path, required=True)
-    parser.add_argument("--base-desktop-source", type=Path, required=True)
+    parser.add_argument("--base-ref", required=True, help="Git ref corresponding to the base executable")
+    parser.add_argument("--module", dest="modules", action="append", default=[], metavar="PATH")
+    parser.add_argument("--script", dest="scripts", action="append", default=[], metavar="PATH")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     import PyInstaller
@@ -55,30 +56,30 @@ def main():
     pyz_raw = archive.extract(pyz_name)
     assert pyz_raw[4:8] == __import__("importlib.util", fromlist=["MAGIC_NUMBER"]).MAGIC_NUMBER
 
-    old_build = args.base_build_source.read_text(encoding="utf-8-sig")
-    new_build = (ROOT / "public-converter/build_world.py").read_text(encoding="utf-8-sig")
-    old_desktop = args.base_desktop_source.read_text(encoding="utf-8-sig")
-    new_desktop = (ROOT / "public-converter/desktop.py").read_text(encoding="utf-8-sig")
-    assert semantics(compile(old_build, "build_world.py", "exec")) == semantics(pyz.extract("build_world")), \
-        "Published build source does not match frozen beta"
-    assert semantics(compile(old_desktop, "desktop.py", "exec")) == semantics(marshal.loads(archive.extract("desktop"))), \
-        "Published desktop source does not match frozen beta"
-    old_tree, new_tree = ast.parse(old_build), ast.parse(new_build)
-    omit = {"validate_mw_reference", "mw_inputs"}
-    unchanged = lambda tree: ast.dump(ast.Module(body=[node for node in tree.body
-        if not isinstance(node, ast.FunctionDef) or node.name not in omit], type_ignores=[]))
-    assert unchanged(old_tree) == unchanged(new_tree), "Conversion pipeline source changed"
-    assert new_desktop.replace('RELEASE_VERSION = "β 0.1.0 Hotfix 1"',
-                               'RELEASE_VERSION = "β 0.1.0"') == old_desktop
+    def compile_replacements(paths, read_original):
+        replacements = {}
+        for relative in paths:
+            path = Path(relative)
+            original = subprocess.check_output(
+                ["git", "show", f"{args.base_ref}:{path.as_posix()}"], cwd=ROOT)
+            expected = compile(original, path.name, "exec")
+            assert semantics(expected) == semantics(read_original(path.stem)), (
+                f"Published source differs from frozen {path.stem}")
+            replacements[path.stem] = compile((ROOT / path).read_bytes(), path.name, "exec")
+        return replacements
 
-    # Preserve all other PYZ compressed members exactly; recompile only build_world.
+    modules = compile_replacements(args.modules, pyz.extract)
+    scripts = compile_replacements(args.scripts, lambda name: marshal.loads(archive.extract(name)))
+    assert modules or scripts, "Specify at least one module or script to replace"
+
+    # Keep the compressed payload of every unchanged module byte for byte.
     rebuilt_pyz = io.BytesIO()
     rebuilt_pyz.write(pyz_raw[:17])
     toc = []
     for name, (kind, at, length) in pyz.toc.items():
         payload = pyz_raw[at:at + length]
-        if name == "build_world":
-            payload = zlib.compress(marshal.dumps(compile(new_build, "build_world.py", "exec")), 6)
+        if name in modules:
+            payload = zlib.compress(marshal.dumps(modules[name]), 6)
         toc.append((name, (kind, rebuilt_pyz.tell(), len(payload))))
         rebuilt_pyz.write(payload)
     toc_offset = rebuilt_pyz.tell()
@@ -86,7 +87,7 @@ def main():
     rebuilt_pyz.seek(8)
     rebuilt_pyz.write(struct.pack("!i", toc_offset))
     replacements = {pyz_name: rebuilt_pyz.getvalue(),
-                    "desktop": marshal.dumps(compile(new_desktop, "desktop.py", "exec"))}
+                    **{name: marshal.dumps(code) for name, code in scripts.items()}}
     pkg = io.BytesIO()
     pkg_toc = []
     for name, (at, length, unpacked, compressed, kind) in archive.toc.items():
@@ -117,18 +118,20 @@ def main():
     assert updated.options == archive.options and updated.toc.keys() == archive.toc.keys()
     assert updated_pyz.toc.keys() == pyz.toc.keys()
     for name, (kind, at, length) in pyz.toc.items():
-        if name != "build_world":
+        if name not in modules:
             next_kind, next_at, next_length = updated_pyz.toc[name]
             assert next_kind == kind
             assert updated.extract(pyz_name)[next_at:next_at + next_length] == pyz_raw[at:at + length], name
     for name in archive.toc:
         if name not in replacements:
             assert updated.extract(name) == archive.extract(name), name
-    assert semantics(updated_pyz.extract("build_world")) == semantics(compile(new_build, "build_world.py", "exec"))
-    assert semantics(marshal.loads(updated.extract("desktop"))) == semantics(compile(new_desktop, "desktop.py", "exec"))
+    for name, code in modules.items():
+        assert semantics(updated_pyz.extract(name)) == semantics(code)
+    for name, code in scripts.items():
+        assert semantics(marshal.loads(updated.extract(name))) == semantics(code)
     report = dict(baseExeSha256=digest(raw), hotfixExeSha256=digest(output), bytes=len(output),
-                  pyzModules=len(pyz.toc), changedPyzModules=["build_world"], changedScripts=["desktop"],
-                  unchangedOtherModulesExact=True, conversionPipelineAstUnchanged=True,
+                  pyzModules=len(pyz.toc), changedPyzModules=sorted(modules), changedScripts=sorted(scripts),
+                  unchangedOtherModulesExact=True,
                   loaderOptionsUnchanged=True, nativeBinariesRebuilt=False)
     args.output.with_suffix(".build.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))

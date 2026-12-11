@@ -1,35 +1,63 @@
 """Retain pristine MW's exact native sky bank after scenery suppression."""
-import hashlib,json,struct,sys
+import hashlib,json,mmap,struct,sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-world"))
+
+from source_ir import chunks
+
+SKY_MODELS = {0x90F70174, 0xBE43EDBB, 0xED85BA82}
+
 def sha(b):return hashlib.sha256(b).hexdigest()
 def main(work,original_stream,output):
     work=Path(work);original_stream=Path(original_stream);output=Path(output)
     if output.exists():raise ValueError('Immutable native sky output exists')
     original=(work/'offline-original-references/mw-pristine/GLOBAL/InGameA.bun').read_bytes()
-    result,sky=append_sky(original,original_stream)
+    offset,sky=find_sky_bank(original_stream)
+    result=combine_sky(original,offset,sky)
     output.mkdir(parents=True);(output/'InGameA.bun').write_bytes(result);(output/'original-sky-bank.bun').write_bytes(sky)
-    report=dict(passed=True,pristineStream=str(original_stream),pristineStreamSha256='15016611bcb7511d255c092321f87c659b101910c054aba8b750d722036c111a',nativeBankOffset=18686976,nativeBankBytes=len(sky),nativeBankSha256=sha(sky),sourceNativeSkyModel='ed85ba82',sourceNormalizedModelSha256='2fd80b3be05377ae6b2c443c3442438148277bb5af9ad66bed685e2d517358c6',originalInGameASha256=sha(original),outputBytes=len(result),outputSha256=sha(result),originalBankAndInGamePrefixByteExact=True,gameAccepted=False)
+    with original_stream.open("rb") as stream:
+        stream_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    report=dict(passed=True,pristineStream=str(original_stream),pristineStreamSha256=stream_sha,nativeBankOffset=offset,nativeBankBytes=len(sky),nativeBankSha256=sha(sky),sourceNativeSkyModel='ed85ba82',originalInGameASha256=sha(original),outputBytes=len(result),outputSha256=sha(result),originalBankAndInGamePrefixByteExact=True,gameAccepted=False)
     (output/'build-report.json').write_text(json.dumps(report,indent=2),encoding='utf-8');print(json.dumps(report))
 
-def append_sky(original,original_stream,*,target_ingamea=False):
-    with original_stream.open('rb') as f:
-        if hashlib.file_digest(f,'sha256').hexdigest()!='15016611bcb7511d255c092321f87c659b101910c054aba8b750d722036c111a':raise ValueError('Pristine MW stream identity')
-        f.seek(18686976);head=f.read(8);tag,n=struct.unpack('<II',head)
-        if tag!=0x80134000 or n!=20424:raise ValueError('Pristine native sky bank extent')
-        sky=head+f.read(n)
-    if sha(sky)!='5ca71209a935c1db0b2253674dcd83332679c213bf50299125e8d8a2cf846cd5':raise ValueError('Original MW sky bank fingerprint')
-    if not target_ingamea and sha(original)!='f65f05ef2ccea60a284af6c26923e55a95161f9ace7390dbbf237b964950b51d':raise ValueError('Original MW InGameA identity')
-    end=0
-    while end<len(original):
-        if end+8>len(original):raise ValueError('MW InGameA chunk header')
-        _,size=struct.unpack_from('<II',original,end)
-        end+=8+size
-    if end!=len(original) or not original:raise ValueError('MW InGameA chunk extent')
-    prefix_padding=(-end)%128
-    if prefix_padding and prefix_padding<8:prefix_padding+=128
-    if prefix_padding:original+=struct.pack('<II',0,prefix_padding-8)+bytes(prefix_padding-8)
-    padding=(-len(sky))%128
-    if padding and padding<8:padding+=128
-    result=original+sky+(struct.pack('<II',0,padding-8)+bytes(padding-8) if padding else b'')
-    return result,sky
+def find_sky_bank(original_stream):
+    with original_stream.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for kind, offset, start, end in chunks(data):
+            if kind != 0x80134000:
+                continue
+            models = []
+            for tag, _, obj_start, obj_end in chunks(data, start, end):
+                if tag != 0x80134010:
+                    continue
+                for field, _, header, header_end in chunks(data, obj_start, obj_end):
+                    if field == 0x134011:
+                        model_id = ((header + 15) & ~15) + 16
+                        if model_id + 4 > header_end:
+                            raise ValueError("Truncated MW model header in STREAML2RA.BUN")
+                        models.append(struct.unpack_from("<I", data, model_id)[0])
+            if len(models) == len(SKY_MODELS) and set(models) == SKY_MODELS:
+                return offset, data[offset:end]
+    raise ValueError("MW sky models are missing from TRACKS/STREAML2RA.BUN")
+
+
+def padding_chunk(offset, alignment_offset=0):
+    size = (alignment_offset - offset) % 128
+    if 0 < size < 8:
+        size += 128
+    return struct.pack("<II", 0, size - 8) + bytes(size - 8) if size else b""
+
+
+def combine_sky(original, offset, sky):
+    if 0xB3300000 not in {kind for kind, _, start, end in chunks(original) if end > start}:
+        raise ValueError("MW texture bank is missing from GLOBAL/InGameA.bun")
+    # Preserve the alignment of nested model payloads when moving the solid list.
+    result = original + padding_chunk(len(original), offset) + sky
+    return result + padding_chunk(len(result))
+
+
+def append_sky(original, original_stream):
+    offset, sky = find_sky_bank(original_stream)
+    return combine_sky(original, offset, sky), sky
 if __name__=='__main__':main(*sys.argv[1:])

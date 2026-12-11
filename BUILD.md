@@ -1,10 +1,12 @@
 # Build W2CtoMW β 0.1.0
 
-## Hotfix 1 desktop-only rebuild
+## Hotfix 2 Windows patch
 
-Use CPython 3.12 and PyInstaller 6.22.3 with pefile 2024.8.26. `tools/build_beta_hotfix.py` recompiles the modified `build_world` unit and desktop version string inside the verified beta executable while retaining other compressed Python units and bootstrap entries exactly. It checks that the original public source matches the frozen beta code and that the conversion-function ASTs are unchanged. It does not rebuild the native runtime or regenerate any assets.
+Use CPython 3.12, PyInstaller 6.22.3 and pefile 2024.8.26. Verify the official β 0.1.0 and Hotfix 1 ZIPs using their published checksums. `tools/build_beta_hotfix.py` checks that the selected frozen modules match the public source at `v0.1.0-beta-hotfix.1` before replacing them. It verifies all other Python modules and bootstrap entries byte for byte.
 
-Supply the original executable and its expected SHA from the β 0.1.0 Windows manifest, the original `public-converter/build_world.py` and `desktop.py` from the β 0.1.0 source ZIP, and an output executable path. See `python tools/build_beta_hotfix.py --help` for the required arguments. Update only the `build_world.py` and `desktop.py` hashes in the existing `_internal/compiler-identity.json` from the Hotfix source. Retain all other identity entries. Run `python tools/test_beta_hotfix_reference.py --stock "path/to/unmodified/MW"` for focused entry tests. The Windows patch includes only the rebuilt executable, updated identity and this Hotfix's guide; the matching full beta distribution is required.
+Use the Hotfix 1 desktop executable as the base for the desktop rebuild. Pass `desktop.py` with `--script` and pass `build_world.py`, `install.py`, `pursuit.py`, `native_sky.py`, `native_utilities.py`, `toll_compile.py` and `rc7_layout.py` with `--module`. Each argument takes the file's repo-relative path. Rebuild the standalone rollback executable from the original β 0.1.0 ZIP with `install.py` as its only changed module. Use `--base-ref v0.1.0-beta-hotfix.1` for both builds. In the Hotfix 1 `_internal/compiler-identity.json`, refresh the entries whose sources changed and retain the other values.
+
+Run `python tools/test_beta_hotfix_reference.py --stock "path/to/unmodified/MW"`. Package the two executables, the compiler identity and `HOTFIX-2.md` using the same relative paths as the full beta distribution.
 
 ## Complete beta build
 

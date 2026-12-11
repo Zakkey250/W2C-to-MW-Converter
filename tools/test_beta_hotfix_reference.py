@@ -1,6 +1,5 @@
-"""Focused entry-validation regression checks; does not convert or install a world."""
+"""Focused regression checks for the structure-only MW resource check."""
 import ast
-import hashlib
 import json
 import struct
 import tempfile
@@ -17,9 +16,11 @@ def functions(path, names, scope):
 
 
 def run(stock=None):
-    rules = json.loads((ROOT / "public-converter/rules.json").read_bytes())
-    scope = dict(struct=struct, hashlib=hashlib, RULES=rules, STREAM="TRACKS/STREAML2RA.BUN")
-    functions(ROOT / "public-converter/preflight.py", {"file_at", "file_digest"}, scope)
+    def unexpected_digest(*args, **kwargs):
+        raise AssertionError("MW resource preflight must not hash input files")
+
+    scope = dict(struct=struct, file_digest=unexpected_digest, STREAM="TRACKS/STREAML2RA.BUN")
+    functions(ROOT / "public-converter/preflight.py", {"file_at"}, scope)
     functions(ROOT / "public-converter/build_world.py", {"validate_mw_reference", "mw_inputs"}, scope)
     validate, inputs = scope["validate_mw_reference"], scope["mw_inputs"]
     required = {"TRACKS/L2RA.BUN": {0x34110, 0x3B800, 0x8003B900},
@@ -34,23 +35,12 @@ def run(stock=None):
             # Valid unknown hashes, including unrelated chunks and changed payloads.
             path.write_bytes(b"".join(struct.pack("<II", tag, 4) + b"DATA" for tag in sorted(tags))
                              + struct.pack("<II", 0x12345678, 3) + b"EXT")
-        # Use the fixture's stream identity for the positive unit checks; the real
-        # stock test below restores the released rules and uses the actual file.
-        stock_stream_hash = rules["mwInputs"]["TRACKS/STREAML2RA.BUN"]
         stream_fixture = root / "TRACKS/STREAML2RA.BUN"
-        rules["mwInputs"]["TRACKS/STREAML2RA.BUN"] = hashlib.sha256(stream_fixture.read_bytes()).hexdigest()
         assert len(inputs(root, root)) == 5
-        results["validUnknownNonStreamHashesAccepted"] = True
         data = stream_fixture.read_bytes()
         stream_fixture.write_bytes(data.replace(b"DATA", b"EDIT"))
-        try:
-            inputs(root, root)
-        except ValueError as error:
-            assert "Unsupported MW stream identity" in str(error)
-            results["structurallyValidDifferentStreamRejected"] = True
-        else:
-            raise AssertionError("unsupported stream accepted")
-        stream_fixture.write_bytes(data)
+        assert inputs(root, root)["TRACKS/STREAML2RA.BUN"] == stream_fixture
+        results["structurallyValidDifferentStreamsAcceptedWithoutHashing"] = True
         probe = root / "probe.bin"
         for name, data in {
             "empty": b"", "shortHeader": b"1234567",
@@ -70,6 +60,9 @@ def run(stock=None):
             backup = root / "W2CMWPublic/originals" / name
             backup.parent.mkdir(parents=True, exist_ok=True)
             backup.write_bytes((root/name).read_bytes())
+        assert all("originals" not in path.parts for path in inputs(root).values())
+        results["uninstalledFolderIgnoresStaleBackups"] = True
+        (root / "W2CMWPublic/installation.json").write_text("{}", encoding="utf-8")
         selected = inputs(root)
         assert all("originals" in path.parts for path in selected.values())
         results["retainedOriginalsPreferred"] = True
@@ -89,7 +82,6 @@ def run(stock=None):
             results["missingAndBrokenCandidatesRejected"] = True
         else:
             raise AssertionError("all bad candidates accepted")
-    rules["mwInputs"]["TRACKS/STREAML2RA.BUN"] = stock_stream_hash
     if stock:
         result = inputs(Path(stock).resolve(), Path(stock).resolve())
         results["stockAccepted"] = {key: str(value) for key, value in result.items()}

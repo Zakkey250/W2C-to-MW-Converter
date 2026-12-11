@@ -8,7 +8,7 @@ import struct
 import sys
 
 from preflight import CATALOG, file_at, file_digest
-from package_layout import CORE, RULES, STREAM, target_core
+from package_layout import CORE, RULES, STREAM
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -176,19 +176,16 @@ def mw_inputs(mw, reference=None):
         "TRACKS/STREAML2RA.BUN": {0x80134000, 0x80034100},
         "GLOBAL/InGameA.bun": {0xB3300000},
     }
+    original_root = mw / "W2CMWPublic/originals"
+    use_backup = reference is None and file_at(mw, "W2CMWPublic/installation.json").is_file()
     result = {}
-    for name in RULES["mwInputs"]:
-        # Prefer retained originals when automatically finding an existing installation's reference.
-        candidates = ((file_at(reference, name),) if reference else (
-            file_at(mw, "W2CMWPublic/originals/" + name), file_at(mw, name)))
+    for name in required:
+        path = file_at(reference or mw, name)
+        candidates = (file_at(original_root, name), path) if use_backup else (path,)
         failures = []
         for path in candidates:
             try:
                 validate_mw_reference(path, required[name])
-                # The unchanged converter and installer require this exact stream layout.
-                if name == STREAM and file_digest(path).lower() != RULES["mwInputs"][name]:
-                    raise ValueError("Unsupported MW stream identity: the current conversion and installation "
-                                     "require an unmodified STREAML2RA.BUN reference")
             except (OSError, ValueError) as error:
                 failures.append(f"{path}: {error}")
             else:
@@ -202,15 +199,18 @@ def mw_inputs(mw, reference=None):
     return result
 
 
-def mw_target_base(mw):
-    state = file_at(mw, "W2CMWPublic/installation.json")
-    backup = target_core(json.loads(state.read_bytes()).get("targetCore", RULES["mwInputs"])) if state.is_file() else {}
+def mw_target_base(mw, *, verify_backup=True):
+    from install import installed_world
+
+    state = installed_world(mw)
+    backup = state.get("targetCore", RULES["mwInputs"]) if state else {}
+    installed_stream = state.get("installedStreamSha256", RULES["mwInputs"][STREAM]) if state else None
     result = {}
     for name in (*CORE, STREAM):
         path = file_at(mw, name)
-        if state.is_file() and (name in CORE or backup.get(name) != RULES["mwInputs"][name]):
+        if backup and (name in CORE or installed_stream != backup[STREAM]):
             path = file_at(mw, "W2CMWPublic/originals/" + name)
-        if not path.is_file() or (state.is_file() and file_digest(path).lower() != backup.get(name)):
+        if not path.is_file() or (verify_backup and backup and file_digest(path).lower() != backup[name]):
             raise ValueError(f"導入前のMW資源を確認してください: {name}")
         result[name] = path
     return result
@@ -236,6 +236,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
     references = mw_inputs(mw, mw_reference)
     target_paths = mw_target_base(mw)
     target = {name: file_digest(path).lower() for name, path in target_paths.items()}
+    reference_hashes = {name: file_digest(references[name]).lower() for name in (*CORE, STREAM)}
     if target_fingerprints is not None and target != target_fingerprints:
         raise ValueError("導入先のMW資源が変換中に変更されました。")
     calibration = RULES["map"]
@@ -277,7 +278,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
     if terrain_report["statistics"].get("runtimePropPlacements", 0) != runtime_placements:
         raise ValueError("The terrain and moving props have different placement inventories.")
     has_fallback = fallback["uniqueSpawners"] > 0
-    new_sky, _ = append_sky(target_paths["GLOBAL/InGameA.bun"].read_bytes(), references[STREAM], target_ingamea=True)
+    new_sky, _ = append_sky(target_paths["GLOBAL/InGameA.bun"].read_bytes(), references[STREAM])
     package.mkdir()
     for name, content in zip(CORE, (new_master, new_sky)):
         path = package / "Core" / name
@@ -315,7 +316,7 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
                                     "sourceDdsSha256": source_sha})
     source_manifest = {
         "quality": quality, "version": CATALOG["w2cVersion"],
-        "w2c": catalog_files, "mw": RULES["mwInputs"], "carbonUsed": bool(carbon_textures or pursuit),
+        "w2c": catalog_files, "mw": reference_hashes, "carbonUsed": bool(carbon_textures or pursuit),
     }
     if configuration is not None:
         source_manifest["configuration"] = configuration
@@ -370,6 +371,8 @@ def assemble_world(work, w2c, quality, mw, package, *, mw_reference=None, target
         writer.add(1, "world-definition", canonical(world), {"schema": 1}, role=3)
         if target != RULES["mwInputs"]:
             writer.add(61, "native/mw-target-core", canonical(target), role=3)
+        if reference_hashes[STREAM] != RULES["mwInputs"][STREAM]:
+            writer.add(61, "native/mw-reference-stream", bytes.fromhex(reference_hashes[STREAM]), role=3)
         writer.add(11, "effective-materials", night_materials, {"schema": 1, **night_report}, role=3)
         if coverage is not None:
             writer.add(51, "environment/world-city-coverage", coverage, {"schema": 1, "cellMeters": 16}, role=3)

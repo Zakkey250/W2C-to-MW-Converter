@@ -97,8 +97,12 @@ def positions_from_edits(source, rows):
 
 def restore_paths(layout, recipe):
     paths = chunk(layout, PATHS)
-    shapes = {polygon_id(row): row for row in path_records(chunk(paths, PATH_SHAPES))}
-    links = {link_id(row): row for row in path_records(chunk(paths, PATH_LINKS), links=True)}
+    shape_rows = path_records(chunk(paths, PATH_SHAPES))
+    link_rows = path_records(chunk(paths, PATH_LINKS), links=True)
+    shapes = {polygon_id(row): row for row in shape_rows}
+    links = {link_id(row): row for row in link_rows}
+    if len(shapes) != len(shape_rows) or len(links) != len(link_rows):
+        raise ValueError("Duplicate native path IDs")
     shape_payload = bytearray()
     polygon_remap = {}
     for target_id, original_id, rectangle in recipe["shapes"]:
@@ -202,14 +206,14 @@ def restore_roads(layout, recipe, polygon_remap):
 
 
 def apply_layout(layout, recipe):
-    if recipe["schema"] != 1 or digest(layout) != recipe["sourceSha256"]:
-        raise ValueError("The locally generated road layout differs from the RC7 recipe source")
-    paths, polygons = restore_paths(layout, recipe["paths"])
-    roads = restore_roads(layout, recipe["roads"], polygons)
-    output = replace_top(replace_top(layout, PATHS, paths), ROADS, roads)
-    if digest(output) != recipe["targetSha256"]:
-        raise ValueError("The saved RC7 road layout failed verification")
-    _, _, graph = read_graph(output)
-    if graph["reciprocal_adjacency_errors"]:
-        raise ValueError("The saved RC7 layout has invalid road adjacencies")
+    if recipe["schema"] != 1:
+        raise ValueError("Unsupported RC7 road edit recipe")
+    try:
+        read_graph(layout)
+        paths, polygons = restore_paths(layout, recipe["paths"])
+        roads = restore_roads(layout, recipe["roads"], polygons)
+        output = replace_top(replace_top(layout, PATHS, paths), ROADS, roads)
+        read_graph(output)
+    except (AssertionError, KeyError, IndexError, struct.error) as error:
+        raise ValueError("The MW road and path tables are incompatible with the RC7 road edits") from error
     return output

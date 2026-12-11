@@ -18,7 +18,6 @@ from install import (
     ASI, CONTROL, MANIFEST, SETTINGS, SUNSET_TRANSACTION, checked_package, install, install_sunset, installer_lock, recover,
     require_game_closed, unplaced_package_present,
 )
-from package_layout import RULES
 from preflight import CATALOG, OPTIONAL_GAMEPLAY, check_target, checked_folder, runtime_rows, source_rows, sunset_row
 from rc7_originals import find_united_originals
 from rc7_atmosphere import runtime as atmosphere_module
@@ -41,7 +40,7 @@ FEATURE_LIMITATIONS = {
     "Carbon pursuit breakers and their cameras": "Carbon固有のパースートブレーカーと専用カメラ",
 }
 RELEASE_NAME = "W2CtoMW"
-RELEASE_VERSION = "β 0.1.0 Hotfix 1"
+RELEASE_VERSION = "β 0.1.0 Hotfix 2"
 ASSETS = Path(__file__).resolve().with_name("assets")
 ART = ASSETS / "rc7"
 MAP_FILES = {"standard": "W2C map.png", "united": "World United map.png"}
@@ -490,7 +489,7 @@ class ConverterWindow:
             mw = self.get_folder("mw", tr('Most Wanted の導入先'))
             self.mw_reference = (self.get_folder("mw_reference", tr("純正MWの参考元"))
                                  if self.paths["mw_reference"].get().strip()
-                                 else None if self.existing_package else mw)
+                                 else None)
             w2c = None if self.existing_package else self.get_folder("w2c", tr('W2C 2.0.0原本'))
             united = (self.get_folder("united", tr("UnitedクライアントまたはMOD保存先"))
                       if w2c and self.rc7_edition.get() == "united" else None)
@@ -512,9 +511,8 @@ class ConverterWindow:
             united_issue = None
             united_files = None
             try:
-                mw_target_base(mw)
-                if manifest is None or (manifest["targetCore"][STREAM] != RULES["mwInputs"][STREAM]
-                                        and not (mw / MANIFEST).is_file()):
+                mw_target_base(mw, verify_backup=False)
+                if manifest is None or self.mw_reference is not None:
                     mw_inputs(mw, self.mw_reference)
             except (OSError, ValueError) as error:
                 native = str(error)

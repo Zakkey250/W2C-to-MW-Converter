@@ -40,11 +40,11 @@ TOOL_FILES = (
     "plugins/Attribulator.Plugins.ModScript/Attribulator.Plugins.ModScript.dll",
 )
 NATIVE_REFERENCES = {
-    "mw-stream-pristine": ("TRACKS/STREAML2RA.BUN", "15016611bcb7511d255c092321f87c659b101910c054aba8b750d722036c111a"),
-    "mw-master-pristine": ("TRACKS/L2RA.BUN", "b4da68460c9f642c76e2d603d3d50c6036f0c393bbdb11c7cb5ed690f7fd70d8"),
-    "mw-globalb-pristine": ("GLOBAL/GLOBALB.BUN", "05e8e612e3b1126d2bb889ebb003f283c160ce9251b3ce970e24d01e351b3ef7"),
-    "mw-ingamea-pristine": ("GLOBAL/InGameA.bun", "f65f05ef2ccea60a284af6c26923e55a95161f9ace7390dbbf237b964950b51d"),
-    "mw-ingameb-pristine": ("GLOBAL/InGameB.bun", "934bae4ee1a728af252d65dbabde896eac665103d152b60099b705f499fb0879"),
+    "mw-stream-pristine": ("TRACKS/STREAML2RA.BUN", {0x80134000, 0x80034100}),
+    "mw-master-pristine": ("TRACKS/L2RA.BUN", {0x34110, 0x3B800, 0x8003B900}),
+    "mw-globalb-pristine": ("GLOBAL/GLOBALB.BUN", {0x80134000, 0xB3300000}),
+    "mw-ingamea-pristine": ("GLOBAL/InGameA.bun", {0xB3300000}),
+    "mw-ingameb-pristine": ("GLOBAL/InGameB.bun", {0xB3300000}),
 }
 
 
@@ -63,11 +63,15 @@ def run(command, work):
 
 
 def native_references(mw, references):
+    from build_world import validate_mw_reference
+
     result = {}
-    for role, (name, expected) in NATIVE_REFERENCES.items():
+    for role, (name, required) in NATIVE_REFERENCES.items():
         path = references.get(name) or file_at(mw, name)
-        if not path.is_file() or file_digest(path).lower() != expected:
-            raise ValueError(f"パースートブレーカーの復元にはMW原本の {name} が必要です。")
+        try:
+            validate_mw_reference(path, required)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"MW resource for pursuit breakers: {name}: {error}") from error
         result[role] = path
     return result
 

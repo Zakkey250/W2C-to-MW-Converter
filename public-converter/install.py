@@ -36,7 +36,7 @@ SHORELINE_FILES = (
 )
 MANIFEST = f"{CONTROL}/installation.json"
 INSTALLER_STATE = f"{CONTROL}/installer-state.json"
-INSTALLER_FIELDS = {"atmosphereOwned", "rc7Profile", "rc7OwnedFiles", "runtimeSlot"}
+INSTALLER_FIELDS = {"atmosphereOwned", "rc7Profile", "rc7OwnedFiles", "runtimeSlot", "installedStreamSha256"}
 SETTINGS = f"{CONTROL}/runtime.ini"
 ROLLBACK_EXE = f"{CONTROL}/W2CMW-Rollback.exe"
 ROLLBACK_RECEIPT = f"{CONTROL}/last-rollback.json"
@@ -187,6 +187,12 @@ def check_generated_resources(package, manifest, file_path):
         if rc7 is not None and manifest["targetCore"] != world_target:
             raise ValueError("The RC7 target core fingerprints differ from the packed world.")
         manifest["targetCore"] = world_target
+        manifest["installedStreamSha256"] = RULES["mwInputs"][STREAM]  # Legacy world packs used the stock stream.
+        if reader.contains(61, "native/mw-reference-stream"):
+            stream_digest = reader.read(61, "native/mw-reference-stream")
+            if len(stream_digest) != 32:
+                raise ValueError("Invalid MW reference stream fingerprint in generated world.")
+            manifest["installedStreamSha256"] = stream_digest.hex()
         if reader.read(61, "native/original-map-textures") != under(package, "Native/original-map-textures.bin").read_bytes():
             raise ValueError("Generated radar resource differs from its world.")
         if (not reader.read(61, "native/mw-tolls").startswith(b"W2TOLL1\0")
@@ -530,6 +536,8 @@ def installed_world(mw):
                 or any(state[name] != extras[name] for name in INSTALLER_FIELDS & state.keys() & extras.keys())):
             raise ValueError("Unrecognized converter installer state.")
         state.update({name: extras[name] for name in INSTALLER_FIELDS & extras.keys()})
+    if "installedStreamSha256" in state and not re.fullmatch("[0-9a-f]{64}", str(state["installedStreamSha256"])):
+        raise ValueError("Invalid MW reference stream fingerprint in installation state.")
     return state
 
 
@@ -561,7 +569,8 @@ def uninstall(mw):
             return False
         changes = {}
         baseline = state.get("targetCore", RULES["mwInputs"])
-        stream_swapped = baseline[STREAM] != RULES["mwInputs"][STREAM]
+        installed_stream = state.get("installedStreamSha256", RULES["mwInputs"][STREAM])
+        stream_swapped = baseline[STREAM] != installed_stream
         for name in (*CORE, *((STREAM,) if stream_swapped else ())):
             original = under(mw, f"{CONTROL}/originals/{name}")
             original_sha = baseline[name]
@@ -569,7 +578,7 @@ def uninstall(mw):
                 raise ValueError(f"復元用の原本が見つからないか、内容が異なります。{name}")
             current = under(mw, name)
             generation = generation_core(mw, state, name)
-            installed_sha = RULES["mwInputs"][STREAM] if name == STREAM else sha(generation)
+            installed_sha = installed_stream if name == STREAM else sha(generation)
             current_sha = sha(current)
             if current_sha != original_sha and (installed_sha is None or current_sha != installed_sha):
                 raise ValueError(f"配置後にファイルが変更されたため、復元を中止しました。{name}")
@@ -613,7 +622,7 @@ def install(package, mw, *, language=None, mw_reference=None, atmosphere=None):
     in_game = package == mw
     package_info = checked_package(package, in_game=in_game)
     base_core = package_info["targetCore"]
-    stream_swapped = base_core[STREAM] != RULES["mwInputs"][STREAM]
+    installed_stream = package_info["installedStreamSha256"]
     stream_source = None
     baseline = None
     additive = None
@@ -697,22 +706,30 @@ def install(package, mw, *, language=None, mw_reference=None, atmosphere=None):
         stream_path = under(mw, STREAM)
         if previous is not None and previous.get("targetCore", RULES["mwInputs"]) != base_core:
             raise ValueError("導入前のMW資源が変換時と異なります。再変換してください。")
-        if sha(stream_path) != (base_core[STREAM] if previous is None else RULES["mwInputs"][STREAM]):
+        current_stream = base_core[STREAM] if previous is None else previous.get(
+            "installedStreamSha256", RULES["mwInputs"][STREAM])
+        if sha(stream_path) != current_stream:
             raise ValueError(f"Target MW resource has changed: {STREAM}")
-        if stream_swapped and previous is None:
-            stream_source = mw_inputs(mw, mw_reference)[STREAM]
-        protected_core = (*CORE, *((STREAM,) if stream_swapped else ()))
+        if installed_stream != current_stream:
+            if installed_stream == base_core[STREAM]:
+                stream_source = under(mw, f"{CONTROL}/originals/{STREAM}")
+            else:
+                stream_source = mw_inputs(mw, mw_reference)[STREAM]
+            if sha(stream_source) != installed_stream:
+                raise ValueError(f"Select the MW reference folder used to generate this package: {STREAM}")
+        needs_stream_backup = current_stream != base_core[STREAM] or installed_stream != base_core[STREAM]
+        protected_core = (*CORE, *((STREAM,) if needs_stream_backup else ()))
         verify_vault()
         for name in protected_core:
             path = under(mw, name)
             expected = base_core[name]
             if previous is not None:
                 current = generation_core(mw, previous, name)
-                expected = RULES["mwInputs"][STREAM] if name == STREAM else sha(current)
+                expected = current_stream if name == STREAM else sha(current)
             if expected is None or sha(path) != expected:
                 raise ValueError(f"Target MW resource has changed: {name}")
             backup = under(mw, f"{CONTROL}/originals/{name}")
-            if previous is not None or backup.exists():
+            if (previous is not None and (name != STREAM or current_stream != base_core[STREAM])) or backup.exists():
                 if sha(backup) != base_core[name]:
                     raise ValueError(f"Original MW backup fingerprint differs: {name}")
         new_generation_bytes = sum(row["bytes"] for row in package_info["files"])
@@ -723,7 +740,7 @@ def install(package, mw, *, language=None, mw_reference=None, atmosphere=None):
         for name in protected_core:
             path = under(mw, name)
             original = under(mw, f"{CONTROL}/originals/{name}")
-            if previous is None and not original.exists():
+            if not original.exists():
                 replace_file(original, path, expected_sha=base_core[name])
 
         staged = copy_generation(mw, package, package_info)
@@ -733,6 +750,8 @@ def install(package, mw, *, language=None, mw_reference=None, atmosphere=None):
             "runtimeSha256": runtime_sha,
             "targetCore": base_core,
         }
+        if installed_stream != RULES["mwInputs"][STREAM]:
+            installation["installedStreamSha256"] = installed_stream
         if language is not None:
             installation["language"] = language
         if edition:
@@ -771,7 +790,7 @@ def install(package, mw, *, language=None, mw_reference=None, atmosphere=None):
             if name == MANIFEST:
                 if sha(existing_asi) != runtime_sha:
                     raise ValueError("Runtime ASI changed during placement.")
-                if sha(stream_path) != RULES["mwInputs"][STREAM]:
+                if sha(stream_path) != installed_stream:
                     raise ValueError("MW stream fingerprint changed during placement.")
                 verify_vault()
 
