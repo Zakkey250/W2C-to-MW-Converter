@@ -79,7 +79,7 @@ def resource_archives(carbon, undercover):
 
 
 def convert(w2c, mw, quality, output, work=None, *, carbon=None, vault_tool=None, mw_reference=None, carbon_pack=None,
-            undercover_pack=None, united=None, atmosphere=False, progress=lambda *_: None):
+            undercover_pack=None, united=None, atmosphere=False, progress=lambda *_: None, approve_vault_tools=None):
     from build_world import assemble_world, build_assets, mw_inputs, mw_target_base, file_digest
 
     target = check_target(mw)
@@ -98,7 +98,7 @@ def convert(w2c, mw, quality, output, work=None, *, carbon=None, vault_tool=None
         raise ValueError("Choose either the packaged Carbon resources or matching local Carbon originals.")
     inputs = tuple(path for path in (w2c, mw, carbon, vault_tool, mw_reference, carbon_pack, undercover_pack, united)
                    if path is not None)
-    if vault_tool is not None and carbon is None:
+    if vault_tool is not None and carbon is None and carbon_pack is None:
         raise ValueError("Select the Carbon game folder to rebuild its pursuit breakers.")
     if any(output.is_relative_to(root) for root in inputs):
         raise ValueError("Choose an output folder outside the original game and mod directories.")
@@ -109,6 +109,18 @@ def convert(w2c, mw, quality, output, work=None, *, carbon=None, vault_tool=None
     with TemporaryDirectory(prefix=".w2c-conversion-", dir=output.parent) as folder:
         staging = Path(folder)
         workspace = work or staging / "build"
+        vault_download = staging / "vault-tool-download"
+
+        def get_vault_tool():
+            if vault_tool is not None:
+                return vault_tool
+            if approve_vault_tools is None or not approve_vault_tools():
+                raise ValueError("OGVI と Attribulator の取得が承認されていないため、変換を中止しました。")
+            from rc7_carbon_pack import download_vault_tools
+
+            progress("OGVI と Attribulator を公式配布元から取得", 51)
+            return download_vault_tools(vault_download)
+
         if isinstance(united_files, UnitedArchives):
             progress("World UnitedのMOD原本を照合", 2)
             united_files = united_files.read(staging / "united-originals")
@@ -129,7 +141,7 @@ def convert(w2c, mw, quality, output, work=None, *, carbon=None, vault_tool=None
         import_original(w2c, quality, workspace, carbon=carbon)
         progress("原本のモデル・テクスチャを照合", 25)
         build_assets(workspace, quality, progress, w2c=w2c, mw=mw, carbon=carbon, vault_tool=vault_tool,
-                     mw_reference=mw_reference, carbon_pack=carbon_pack)
+                     mw_reference=mw_reference, carbon_pack=carbon_pack, get_vault_tool=get_vault_tool)
         package = staging / "package"
         progress("ワールドパックを組み立てて検証", 80)
         result = assemble_world(workspace, w2c, quality, mw, package, mw_reference=mw_reference,
@@ -174,6 +186,10 @@ def convert(w2c, mw, quality, output, work=None, *, carbon=None, vault_tool=None
         from rc7_atmosphere import write_package as write_atmosphere
         if write_atmosphere(package, components, atmosphere):
             result["atmosphere"] = atmosphere
+        if vault_download.is_dir():
+            from rc7_carbon_pack import LOCAL_TOOLS
+
+            (vault_download / LOCAL_TOOLS).rename(package / LOCAL_TOOLS)
         from install import checked_package
         checked_package(package)
         report = json.loads((workspace / "conversion-result.json").read_bytes())
@@ -209,6 +225,7 @@ def main():
     parser.add_argument("--united", help="Optional compatible World United originals")
     parser.add_argument("--atmosphere", action="store_true", help="Enable Atmosphere when installing on a supported SunSet setup")
     parser.add_argument("--vault-tool", help="Optional local OGVI 1.4 / Attribulator 2.0 directory for Carbon pursuit assets")
+    parser.add_argument("--download-vault-tools", action="store_true", help="Approve downloading OGVI and Attribulator if required")
     parser.add_argument("--output", required=True, type=Path, help="New folder for the converted package")
     parser.add_argument("--work", type=Path, help="Optional new workspace to retain diagnostics")
     parser.add_argument("--install", action="store_true", help="Apply the verified package to the selected MW installation")
@@ -221,7 +238,8 @@ def main():
                          carbon=checked_folder(args.carbon), vault_tool=checked_folder(args.vault_tool),
                          mw_reference=checked_folder(args.mw_reference),
                          carbon_pack=args.carbon_pack, undercover_pack=args.undercover_pack,
-                         united=checked_folder(args.united), atmosphere=args.atmosphere)
+                         united=checked_folder(args.united), atmosphere=args.atmosphere,
+                         approve_vault_tools=lambda: args.download_vault_tools)
         print(json.dumps({"exported": str(output), "buildId": result["buildId"],
                           "resources": result["resourceSummary"]}, ensure_ascii=False), flush=True)
         if args.install:

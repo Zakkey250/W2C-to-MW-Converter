@@ -111,7 +111,17 @@ def checked_package(package, *, in_game=False):
                 if path.is_symlink() or path.is_junction():
                     raise ValueError(f"Reparse point in generated package: {path.name}")
             actual_names.update((parent / name).relative_to(package).as_posix() for name in files)
-        if actual_names != {row["path"] for row in manifest["files"]} | {"package.json"}:
+        local_names = {name for name in actual_names if name.startswith("LocalTools/")}
+        if local_names:
+            from rc7_carbon_pack import LOCAL_TOOLS, VAULT_TOOLS
+
+            if local_names != {f"{LOCAL_TOOLS}/{name}" for name, *_ in VAULT_TOOLS}:
+                raise ValueError("Unexpected local vault tool archive inventory.")
+            for name, _, length, expected in VAULT_TOOLS:
+                path = under(package, f"{LOCAL_TOOLS}/{name}")
+                if path.stat().st_size != length or sha(path) != expected:
+                    raise ValueError(f"Local vault tool archive differs from the verified release: {name}")
+        if actual_names - local_names != {row["path"] for row in manifest["files"]} | {"package.json"}:
             raise ValueError("Generated package contains an undeclared or missing file.")
     return check_generated_resources(package, manifest, lambda name: under(package, name))
 

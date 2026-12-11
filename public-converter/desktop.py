@@ -40,7 +40,7 @@ FEATURE_LIMITATIONS = {
     "Carbon pursuit breakers and their cameras": "Carbon固有のパースートブレーカーと専用カメラ",
 }
 RELEASE_NAME = "W2CtoMW"
-RELEASE_VERSION = "β 0.1.0 Hotfix 2"
+RELEASE_VERSION = "Beta 0.1.1"
 ASSETS = Path(__file__).resolve().with_name("assets")
 ART = ASSETS / "rc7"
 MAP_FILES = {"standard": "W2C map.png", "united": "World United map.png"}
@@ -758,9 +758,15 @@ class ConverterWindow:
             self.result = result
             self.complete()
 
+        def approve_vault_tools():
+            approval = Queue(maxsize=1)
+            self.events.put(("vault-tools", approval))
+            return approval.get()
+
         atmosphere = self.atmosphere.get()
         self.run(lambda: convert(self.source, self.target, self.selected_quality, self.output,
-                                 united=self.world_united, atmosphere=atmosphere, mw_reference=self.mw_reference, progress=progress),
+                                 united=self.world_united, atmosphere=atmosphere, mw_reference=self.mw_reference,
+                                 progress=progress, approve_vault_tools=approve_vault_tools),
                  finished, self.show_plan, cancellable=True)
 
     def place(self):
@@ -838,6 +844,13 @@ class ConverterWindow:
         try:
             while True:
                 event, value = self.events.get_nowait()
+                if event == "vault-tools":
+                    value.put(not self.cancellation.is_set() and messagebox.askyesno(
+                        tr("OGVI と Attribulator の取得"),
+                        tr("この MW 原本で Carbon の追跡資源を使うには OGVI と Attribulator が必要です。"
+                           "公式配布元から取得しますか？ 取得した ZIP は変換先の LocalTools に保存します。"),
+                        parent=self.root))
+                    continue
                 if event == "progress":
                     if not self.cancellation.is_set():
                         self.stage_text.set(localized_detail(value[0]))

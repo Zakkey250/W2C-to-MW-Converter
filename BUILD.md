@@ -1,5 +1,11 @@
 # Build W2CtoMW β 0.1.0
 
+## Converter Beta 0.1.1 Windows update
+
+Use the verified Hotfix 2 executable and source tag as the input to `tools/build_beta_hotfix.py`. Recompile `build_world.py`, `convert.py`, `install.py` and `rc7_carbon_pack.py` with `--module` and `desktop.py` with `--script`. Refresh the corresponding compiler identity entries.
+
+To update the Carbon resource pack, use `publish_component` with the verified Carbon conversion work folder containing the merged attribute results and complete ModScript. For an existing matching Carbon pack, unpack it, call `write_vault_script` with the verified pursuit work folder, add the script and audit rows to its component manifest, and rebuild with `rc7_resource_pack.write_pack`. Include the updated Carbon pack, executable, compiler identity and `CHANGELOG-0.1.1.md` in the Windows update ZIP for Hotfix 2.
+
 ## Hotfix 2 Windows patch
 
 Use CPython 3.12, PyInstaller 6.22.3 and pefile 2024.8.26. Verify the official β 0.1.0 and Hotfix 1 ZIPs using their published checksums. `tools/build_beta_hotfix.py` checks that the selected frozen modules match the public source at `v0.1.0-beta-hotfix.1` before replacing them. It verifies all other Python modules and bootstrap entries byte for byte.

@@ -80,7 +80,7 @@ def common_scenery_repairs(quality):
 
 
 def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, carbon=None, vault_tool=None,
-                 mw_reference=None, carbon_pack=None):
+                 mw_reference=None, carbon_pack=None, get_vault_tool=None):
     source = work / "source"
     summary = json.loads((source / "import-summary.json").read_bytes())
     inputs = {entry["role"]: entry for entry in summary["sourceRows"]}
@@ -121,7 +121,7 @@ def build_assets(work, quality, progress=lambda *_: None, *, w2c=None, mw=None, 
         if carbon_pack:
             from rc7_carbon_pack import build_packed_pursuit
             restored_props = build_packed_pursuit(work / "pursuit", source, master, stream, model_index, mw,
-                                                  references, carbon_pack, progress, mw_reference=mw_reference)
+                                                  references, carbon_pack, progress, get_vault_tool=get_vault_tool)
         elif carbon is not None and vault_tool is not None:
             restored_props = build_pursuit(work / "pursuit", source, master, stream, model_index, w2c, mw,
                                            references, carbon, vault_tool, progress)

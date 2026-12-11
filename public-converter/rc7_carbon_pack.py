@@ -8,6 +8,8 @@ from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PROJECT / part) for part in ("compiler/source-runtime", "tools")]
@@ -24,6 +26,13 @@ from rc7_carbon_textures import FALLBACKS, pack_textures, stage_textures
 NAMESPACE = "w2v2_"
 TABLE_FIELDS = ("class", "name", "hash", "parent")
 COMPONENT_FILES = ("physics.json", "vault-merge.json", "ambient.json", "palmont-districts")
+VAULT_TOOLS = (
+    ("Attribulator-2.0.zip", "https://github.com/NFSTools/Attribulator/releases/download/v2.0.0/release_windows.zip",
+     3129812, "3d4d15677c6625eb37ebcebe0d07bd1322d53f632b0ce7d05f1461e183218c95"),
+    ("OGVI-1.4.zip", "https://nfsmods.xyz/uploads/mods/5290/b141b9-OGVI_1.4.zip",
+     1473528, "8731fb2b85156c56c54210738d883ccced4b8f5262da2a7fb7e021a7e506f975"),
+)
+LOCAL_TOOLS = "LocalTools"
 
 
 def fingerprint(data):
@@ -102,6 +111,7 @@ def publish_component(work, destination, w2c_master):
         if replay_recipe(before, recipe) != merged:
             raise ValueError("Carbon vault recipe round trip differs")
         write(staging / "vault-merge.json", {"base": read(pursuit / "vault-base.json"), "recipe": recipe})
+        write_vault_script(pursuit, staging)
         write(staging / "ambient.json", compiled_ambient(pursuit, source, Path(temporary) / "ambient-test"))
         (staging / "palmont-districts").write_bytes(compile_districts(pursuit / "carbon-vault.json"))
         make_pack(pursuit, staging / "pursuit", w2c_master)
@@ -114,6 +124,88 @@ def publish_component(work, destination, w2c_master):
         write(staging / "component.json", {"schema": 1, "owner": "Carbon", "files": files})
         staging.rename(destination)
     return {"files": len(files), "bytes": sum(row["bytes"] for row in files.values())}
+
+
+def write_vault_script(pursuit, component):
+    recipe = pursuit / "recipe"
+    plan = read(recipe / "attribute-adapter-plan.json")
+    expected = {(row["cls"], row["target"]) for row in plan}
+    rows = [row for row in read(pursuit / "mw-merged.json")["rows"]
+            if (row["class"], row["name"]) in expected]
+    if not expected or len(rows) != len(plan) or len(rows) != len(expected):
+        raise ValueError("Incomplete converted Carbon attribute inventory.")
+    shutil.copyfile(recipe / "attributes.nfsms", component / "vault-script.nfsms")
+    write(component / "vault-audit.json", rows)
+
+
+def download_vault_tools(directory):
+    from pursuit import validate_vault_tool
+
+    archives = directory / LOCAL_TOOLS
+    archives.mkdir(parents=True)
+    for name, url, length, expected in VAULT_TOOLS:
+        request = Request(url, headers={"User-Agent": "W2CtoMW/0.1.1"})
+        with urlopen(request, timeout=30) as response:
+            data = response.read(length + 1)
+        if len(data) != length or fingerprint(data) != expected:
+            raise ValueError(f"Downloaded vault tool differs from the verified release: {name}")
+        archive = archives / name
+        archive.write_bytes(data)
+        with ZipFile(archive) as package:
+            package.extractall(directory)
+    tool = directory / "release_windows"
+    validate_vault_tool(tool)
+    return tool
+
+
+def prepare_packed_vault(work, mw, component, get_vault_tool=None):
+    from pursuit import BIN, VAULT_NAMES, copy_vault, run, validate_vault_tool
+    from pursuit_exports import export_manifest, verify_receiving_bank
+
+    stage = work / "original-mw"
+    baseline = copy_vault(mw, stage, VAULT_NAMES)
+    original = (stage / "attributes.bin").read_bytes()
+    recipe = read(component / "vault-merge.json")["recipe"]
+    merged = work / "merged/main"
+    if baseline["attributes.bin"] == recipe["originalSha256"]:
+        merged.mkdir(parents=True)
+        (merged / "attributes.bin").write_bytes(replay_recipe(original, recipe))
+    else:
+        script = component / "vault-script.nfsms"
+        expected_path = component / "vault-audit.json"
+        if not script.is_file() or not expected_path.is_file():
+            raise ValueError("Update the bundled Carbon resource pack to use this MW attribute bank.")
+        if get_vault_tool is None:
+            raise ValueError("This MW attribute bank requires permission to download OGVI and Attribulator.")
+        tool = get_vault_tool()
+        validate_vault_tool(tool)
+        helper = BIN / "PublicVault.exe"
+        expected_rows = read(expected_path)
+        labels = work / "vault-labels.json"
+        write(labels, [{"target": row["name"]} for row in expected_rows])
+
+        def audit(path, name):
+            report = work / name
+            run([helper, tool, "audit", "MOST_WANTED", path, report, labels], work)
+            return {(row["class"], row["hash"]): row for row in read(report)["rows"]}
+
+        prior = audit(stage, "vault-before.json")
+        expected = {(row["class"], row["hash"]): row for row in expected_rows}
+        if expected.keys() & prior.keys():
+            raise ValueError("The MW attribute bank already contains conflicting Carbon attributes.")
+        run([helper, tool, "merge", stage, merged.parent, script, "MOST_WANTED"], work)
+        for name in VAULT_NAMES[1:]:
+            shutil.copyfile(stage / name, merged / name)
+        if audit(merged, "vault-after.json") != prior | expected:
+            raise ValueError("The reconstructed Carbon attributes differ from the verified records.")
+    for name in VAULT_NAMES[1:]:
+        destination = merged / name
+        if not destination.exists():
+            shutil.copyfile(stage / name, destination)
+    combined = (merged / "attributes.bin").read_bytes()
+    additions = set(map(tuple, export_manifest(original, combined)["collections"]))
+    verify_receiving_bank(original, combined, additions, set())
+    return baseline
 
 
 def checked_component(root):
@@ -135,42 +227,13 @@ def checked_component(root):
 
 
 def build_packed_pursuit(work, source, master, stream, model_index, mw, references, component, progress, *,
-                         mw_reference=None):
+                         get_vault_tool=None):
     from native_textures import main as compile_native_textures
-    from preflight import file_at, file_digest
-    from pursuit import VAULT_NAMES, copy_vault, import_native_mw, native_references, join_carbon_pursuit_placements
-    from pursuit_exports import export_manifest, verify_receiving_bank
+    from pursuit import import_native_mw, native_references, join_carbon_pursuit_placements
     from carbon_sequences import compile_carbon_prop_payload
 
-    vault = read(component / "vault-merge.json")
-    roots = (mw_reference, mw) if mw_reference and mw_reference != mw else (mw,)
-    reference = None
-    for root in roots:
-        files = {name: file_at(root, f"GLOBAL/{name}") for name in VAULT_NAMES}
-        if all(path.is_file() and 0 < path.stat().st_size <= 16 * 1024**2
-               and file_digest(path).lower() == vault["base"][name] for name, path in files.items()):
-            reference = root
-            break
-    if reference is None:
-        raise ValueError("Carbon資源の変換に使用する純正MWフォルダーを「純正MWの参考元」に指定してください。")
-
     work.mkdir()
-    stage = work / "original-mw"
-    baseline = copy_vault(reference, stage, VAULT_NAMES)
-    if baseline != vault["base"]:
-        raise ValueError("純正MWの属性データが照合後に変更されました。")
-    merged = work / "merged/main"
-    merged.mkdir(parents=True)
-    original_attributes = (stage / "attributes.bin").read_bytes()
-    merged_attributes = replay_recipe(original_attributes, vault["recipe"])
-    additions = set(map(tuple, export_manifest(original_attributes, merged_attributes)["collections"]))
-    receiving = file_at(mw, "GLOBAL/attributes.bin")
-    if not receiving.is_file() or not 0 < receiving.stat().st_size <= 16 * 1024**2:
-        raise ValueError("導入先のMW属性データを確認してください: GLOBAL/attributes.bin")
-    verify_receiving_bank(receiving.read_bytes(), merged_attributes, additions, set())
-    (merged / "attributes.bin").write_bytes(merged_attributes)
-    for name in VAULT_NAMES[1:]:
-        shutil.copyfile(stage / name, merged / name)
+    baseline = prepare_packed_vault(work, mw, component, get_vault_tool)
 
     paths = native_references(mw, references)
     native = work / "mw-native"
